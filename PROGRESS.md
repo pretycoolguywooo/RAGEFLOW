@@ -1,10 +1,10 @@
 # RAGEFLOW Progress
 
-**Last updated:** 2026-12-20 19:45 UTC
+**Last updated:** 2026-12-20 20:45 UTC
 
 ## Current phase
 
-R1: Measurement Foundation, plus R1.1: runtime manager and direct launch. Both implemented. Hardware detection has run on the user's RTX 3060 PC; a game run has not.
+R3: RAGEFLOW GUI v1, built over R1 (Measurement Foundation) and R1.1 (runtime manager and direct launch). All three are implemented. Hardware detection has run on the user's RTX 3060 PC; a game run and the app have not.
 
 **Direction change (2026-12-20):** RAGEFLOW starts the runtime itself: RAGEFLOW GUI → RAGEFLOW Core → VODKA-RAGEFLOW → the game. America's Launcher, which manages the user's current VODKA, is not used, read or changed, and neither is VODKA's own launcher. VODKA-RAGEFLOW will be compiled and distributed by us (ARCHITECTURE.md B.8).
 
@@ -72,11 +72,24 @@ R1: Measurement Foundation, plus R1.1: runtime manager and direct launch. Both i
 - Bindings now come from the game folder or the data folder, as VODKA's launcher keeps them, and are passed as `LARP_MNK_BINDINGS`. R1 copied them from the wrong place and did not set the variable, so the runtime could have written a default `bindings.ini` beside `vodka.exe`.
 - Runs record their runtime; comparisons name runtime A vs B and flag groups that mix builds.
 
+**R3 (RAGEFLOW desktop app, Tauri 2):**
+- `crates/rageflow-gui`: `rageflow-app.exe`, packaged as `RAGEFLOW.exe` plus an NSIS installer (current user). See docs/APP.md and ARCHITECTURE.md B.6.1.
+- **Dashboard:** hardware with target differences; the active runtime with version, build ID, CPU target and a file check; session status and progress; live FPS and frame time from VODKA's frame lines during a run; CPU, GPU 3D, RAM and VRAM graphs. Unreadable values say "unavailable" and why. Nothing is estimated.
+- **Runtime manager:** inspect a folder before adding; register (read-only) or copy into RAGEFLOW; set active; verify; update and roll back copies; remove.
+- **Benchmark:** saved scenarios (runtime, profile, title exe, route as an input script, PresentMon, warm-up, measured time, repeats, console, budgets, settings and env overrides); start and stop; phases and progress; live graphs and log; completed runs with frame-time, FPS and system graphs; comparison by label or by runtime; export of `compare.json`, `compare.csv` and `report.md`.
+- **Optimization:** per profile, 52 options from the Phase 1 research with what each does, status (supported, experimental, reported problem, not settable), shader-cache impact and restart note; changes are reviewed before applying; experimental ones need a tick every time; backup before every change and restore; profile import.
+- **Core additions used by the app (CLI unchanged except `runtime use`):** `runner::run_once_observed` (live observer and stop), `Plan::hide_console`, the active runtime (`rageflow runtime use`), `session::prepare` (shared by CLI and app), `optimize`, `store`, `compare::compare_by_runtime`, `sysmon::monitor`.
+
 ## Current task
 
-Waiting on the user for two things:
-- a new `rageflow hwinfo` from the next CI build, to confirm one RTX 3060 entry;
-- approval of F0 (creating VODKA-RAGEFLOW), which no direct launch of our own runtime can happen without.
+R3 is built and pushed. Waiting on the user for:
+- a first start of `RAGEFLOW.exe` on the RTX 3060 PC (and the new `hwinfo`, which shows whether the card is still listed three times);
+- approval of F0 (creating VODKA-RAGEFLOW), which no run of our own runtime can happen without.
+
+## Files changed in R3
+
+- New: `crates/rageflow-gui/**` (Rust commands, Tauri config, capabilities, icons, `ui/`), `crates/rageflow-core/src/{optimize,session,store}.rs`, `docs/APP.md`.
+- Changed: `crates/rageflow-core/src/{runner,runtime,sysmon,compare,profile,lib,testutil}.rs`, `crates/rageflow-cli/src/main.rs` (uses `session::prepare`; adds `runtime use`), `Cargo.toml`, `Cargo.lock`, `.gitignore`, `.github/workflows/ci.yml`, README.md, ARCHITECTURE.md (B.6.1, B.7), OPTIMIZATION_ROADMAP.md (R3), docs/USAGE.md, PROGRESS.md.
 
 ## Files changed in R1 and R1.1
 
@@ -89,6 +102,9 @@ Waiting on the user for two things:
 
 ## Tests executed
 
+- **R3, Linux** (cloud container): `cargo test` (90 passed: 77 core, 6 CLI, 6 fixtures, 1 app), `cargo clippy --all-targets -D warnings` clean for Linux and for `x86_64-pc-windows-gnu`, `cargo fmt --check` clean, `tauri build --no-bundle` succeeds. New tests: live observer and stop (a stopped run is saved, not scored), active runtime, plan resolution with profile variables, the option catalog's consistency, apply/backup/restore with refusals for unknown, blocked and unconfirmed experimental options, saved scenarios, graph series from run CSVs (spikes survive thinning), run folders outside RAGEFLOW's refused, comparison by runtime, and the event names the window reads.
+- **R3, the app itself** (Linux test window under Xvfb, with a shell script standing in for `vodka.exe` and logs from the test fixtures): every page opened; a runtime was registered and another copied; a scenario was edited; a session ran two repeats with the live phases, FPS and frame-time graphs, and the dashboard showed the live run; a missing title executable was reported as an error; runs were listed and opened with their graphs; A vs B was compared; `taa = 0` was applied to a profile with a backup. Windows-only counters showed as unavailable, as expected on Linux.
+- **R3, Windows** (GitHub Actions): see Build status.
 - **R1.1, Linux** (cloud container): `cargo test` (81 passed: 69 core, 6 CLI, 6 fixtures), clippy `-D warnings` clean for Linux and for `x86_64-pc-windows-gnu`, `cargo fmt --check` clean. New tests cover GPU folding (the user's three-entries case), runtime markers, layout checks, manifests that leave out personal data and launchers, registered runtimes never deleted, managed install/update/rollback/remove, a tampered registry that cannot point a delete elsewhere, checks before a run, named profiles, bindings from the game folder, data-folder discovery including other launchers' folders, and runtime A/B notes. Windows CI results for R1.1 are in the task thread.
 - **Linux** (R1, cloud container and GitHub Actions): `cargo test` (66 passed), `cargo clippy --all-targets -D warnings` (clean), `cargo fmt --check`, fixtures regenerate byte for byte.
 - **Windows** (GitHub Actions, `windows-latest`, MSVC): fmt, clippy `-D warnings`, `cargo test` (66 passed), release build, packaged artifact `rageflow-windows-x64`.
@@ -104,7 +120,7 @@ Waiting on the user for two things:
 
 ## Build status
 
-Linux and Windows builds pass on GitHub Actions for `development`.
+Linux and Windows builds on GitHub Actions for `development`: results for the R3 commits are in the task thread. The Windows job builds `rageflow.exe`, `RAGEFLOW.exe` and the installer, and starts the app for 15 s as an informational check.
 
 ## Latest commit
 
@@ -120,9 +136,14 @@ See `git log origin/development`. Hashes are reported in the task thread after e
 - **Cold first runs:** each runtime has its own RAGEFLOW cache, so the first runs of a new runtime compile shaders and are marked cold. Warm it with a few unscored runs until `rageflow prepare-shaders` exists.
 - **Optional runtimes:** DLSS, FSR, XeSS, Streamline, SDL3 and MFG are not fetched yet. A runtime folder without them still runs, without those features.
 - **GPU listed three times:** folded now, cause not confirmed (see above).
+- **The app on real hardware:** not yet started on the RTX 3060 PC. WebView2 drawing, the Windows counters in the window, and `vodka.exe` started without a console window (`CREATE_NO_WINDOW`) are untested against a real runtime.
+- **Live FPS** in the app comes from VODKA's once-a-second frame line. Per-frame times (PresentMon) are only read after a run, so the live graph is 1 s averages.
+- **Memory and Streaming pages** (roadmap R3) are not built; they need the F1 telemetry ring.
+- **Option descriptions** come from Phase 1 research of VODKA v0.8.1. For several switches the research found only the name and that it is off by default, and the app says no more than that. Values for title settings other than `taa = 0` are not documented and are entered as VODKA writes them.
+- **Unsigned builds:** SmartScreen may warn on first start.
 
 ## Next planned task
 
-1. On the PC: the new `rageflow hwinfo`, then register an upstream VODKA folder you extracted yourself (`rageflow runtime add upstream <folder>`), import a profile, and run three repeats of one route (docs/USAGE.md).
+1. On the PC: start `RAGEFLOW.exe`, add the upstream VODKA folder, import a profile, and run a three-repeat scenario of one route (docs/APP.md).
 2. With approval: F0, the VODKA-RAGEFLOW repository and its first CI build, with no runtime change.
-3. Then R2's `taa = 0` experiment, upstream vs VODKA-RAGEFLOW.
+3. Then R2's `taa = 0` experiment, upstream vs VODKA-RAGEFLOW, compared in the app by runtime.

@@ -122,14 +122,16 @@ These are only started once F1 telemetry and visual checks are routine, because 
 
 ## R3: RAGEFLOW GUI v1
 
-Built on the Tauri app over Core. Its pages:
-- **Dashboard:** live native fps, frame-time graph, CPU, GPU, RAM, VRAM.
-- **Memory:** VODKA cache sizes, hit rates, pressure.
-- **Streaming:** disk throughput, read latency, stall counters.
-- **Optimization:** profiles, per-switch toggles with stated cache impact, backup and restore.
-- **Benchmark:** start/stop, compare, export.
+**Status (2026-12-20): v1 built** (`crates/rageflow-gui`, ARCHITECTURE.md B.6.1). Not yet run on the RTX 3060 PC.
 
-Live data comes from the F1 ring when the fork is running, otherwise from logs. The GUI can stay closed during scored runs.
+Built on the Tauri app over Core. Its pages:
+- **Dashboard:** hardware, the active runtime and its file check, session status, live fps and frame time from VODKA's frame lines during a run, CPU, GPU, RAM, VRAM. Done.
+- **Runtime manager:** add (register or copy), verify, update, roll back, select the active runtime, version and build ID. Done.
+- **Benchmark:** scenarios (routes as input scripts, profiles), start/stop, progress, completed runs with graphs, comparison by label or by runtime, report export. Done.
+- **Optimization:** per-profile settings and switches with what they do, status, cache impact and restart note, review before applying, explicit confirmation for experimental ones, backup and restore. Done.
+- **Memory** and **Streaming** pages: not built. Their data (cache sizes, hit rates, stall counters) needs the F1 telemetry ring; today they would only repeat what the run detail already shows from logs.
+
+Live data comes from VODKA's logs today and will come from the F1 ring when the fork has it. The dashboard's own sampling pauses during runs.
 
 ## Later, only if data supports it
 

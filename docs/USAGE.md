@@ -1,4 +1,6 @@
-# Using RAGEFLOW Core (R1)
+# Using RAGEFLOW Core from the command line (R1)
+
+The desktop app does the same in a window: see [APP.md](APP.md).
 
 RAGEFLOW Core is one program, `rageflow.exe`, run from a terminal (PowerShell or Command Prompt). It does four things:
 - checks your hardware;
@@ -41,6 +43,7 @@ Register a VODKA folder you extracted yourself (it must hold `vodka.exe`, `D3D12
 .\rageflow.exe runtime add upstream "D:\VODKA-0.8.1"
 .\rageflow.exe runtime list
 .\rageflow.exe runtime verify upstream             # files still the same as when added?
+.\rageflow.exe runtime use upstream                # the default for the RAGEFLOW app
 ```
 
 To keep a copy in RAGEFLOW's own folder instead, use `runtime install <name> <folder>`. Only such copies can be updated (`runtime update`, `runtime rollback`) or deleted (`runtime remove <name> --delete-files`). Removing a registered runtime only forgets it.

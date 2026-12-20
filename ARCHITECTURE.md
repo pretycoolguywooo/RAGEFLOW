@@ -309,10 +309,21 @@ RAGEFLOW Core works today against **upstream VODKA** builds. There is no fork te
 | `export` | `run.json` (with the runtime), `frames.csv`, `timeline.csv`, `intervals.csv`, `hitches.csv`, `system.csv`, `compare.json`, `compare.csv` | — |
 
 **Not done yet:**
-- the GUI (R3) and its named-pipe IPC;
 - downloading runtimes or optional libraries (B.7, step 2);
 - `rageflow prepare-shaders` (B.7);
 - the fork itself and its telemetry ring (F0, F1).
+
+### B.6.1 RAGEFLOW GUI (R3, 2026-12-20)
+
+The desktop app is `crates/rageflow-gui` (Tauri 2.13, binary `rageflow-app.exe`, shipped as `RAGEFLOW.exe` and an NSIS installer). How it sits over the Core:
+
+- **No IPC process boundary.** B.2 sketched JSON over a named pipe. The app links RAGEFLOW Core directly and exposes it through Tauri commands (`src/commands.rs`), because the Core is a library and there is no separate RAGEFLOW service to talk to. A named pipe is still the plan for the fork's telemetry ring (B.3), which is a different thing.
+- **The Core stays the source of truth.** Commands return the Core's own types. The web UI (`ui/`, plain ES modules with no npm packages) computes no statistics: run figures come from `run.json`, comparisons from `compare::compare` / `compare_by_runtime`, graph points from the run's CSVs through `store::read_series`.
+- **Benchmarks** run on a background thread through `session::prepare` (the same resolution the CLI uses) and `runner::run_once_observed`. Its `Observer` forwards the phase, VODKA's frame lines and system samples as they arrive, as `bench` events; a stop request closes `vodka.exe` and the run is saved but never scored.
+- **Dashboard counters** come from `sysmon::monitor`, the same Windows counters runs use. It pauses while a benchmark runs, so the app adds no sampling of its own to a measured run.
+- **Optimization** uses `optimize.rs`: a catalog of the settings and `LARP_*` switches found in Phase 1 (RESEARCH.md §5, RUNTIME_OPPORTUNITIES.md §3), each with what it does, its status (supported, experimental, reported problem, blocked) and its shader-cache impact. Changes are applied to RAGEFLOW's profile copy only, after a backup, and only when the window sends them; experimental options need an explicit confirmation flag that the Core checks. `settings.ini` keys go to the profile's `settings.ini`; variables go to `<home>\profiles\<name>\rageflow.json` and are given to runs that use the profile, under the scenario's own `[env]`.
+- **Where things live:** scenarios in `<home>\scenarios\*.toml` (the same files `rageflow run` takes), runs in `<home>\runs\<scenario>\<run>\`.
+- **Security:** a strict content security policy, no shell or HTTP plugin, only the dialog plugin for folder and file pickers, and no network use. `vodka.exe` and PresentMon are started without a console window from the app (`Plan::hide_console`).
 
 ### B.7 Runtime manager
 
@@ -324,11 +335,16 @@ RAGEFLOW keeps its own folder, `<home>` = `RAGEFLOW_HOME` or `%LOCALAPPDATA%\RAG
 <home>\runtimes\<name>.previous\ the build an update replaced, for rollback
 <home>\profiles\<name>\data\     named profiles: 7952987A\settings.ini, saves\, bindings.ini
 <home>\cache\<runtime>\          the shader cache RAGEFLOW gives each runtime
+<home>\profiles\<name>\rageflow.json  variables saved on a profile (optimize.rs)
+<home>\profiles\<name>\backups\  the profile's settings before each change
+<home>\scenarios\<name>.toml      scenarios saved by the app
+<home>\runs\<scenario>\<run>\     runs started from the app
 ```
 
 | Requirement | How it works | Status |
 | --- | --- | --- |
 | Select a VODKA executable | `rageflow runtime add <name> <folder or vodka.exe>` registers a folder RAGEFLOW only reads. Launchers and the game exe are refused by name. A scenario names it with `runtime = "<name>"`, or `--runtime` | done |
+| Active runtime | `rageflow runtime use <name>` (or *Set active* in the app) stores the default in `runtimes.json`; the app's scenarios with no `runtime` use it. Removing that runtime clears it | done |
 | Detect its version | `vodka.exe --version` (run once, with no `LARP_*` variables and no window), plus the `VODKA-BUILD-ID` and `VODKA-CPU` markers read from the file's bytes without running it. VODKA-RAGEFLOW builds will add `VODKA-RAGEFLOW:<version>;`, which sets the flavor | done; the fork marker is planned |
 | Verify runtime files | SHA-256 manifest of `vodka.exe`, `D3D12\`, `shader-replace\`, the optional runtime folders and licences, recorded at add time. `rageflow runtime verify` lists missing, changed and added files. `run` refuses a runtime that changed | done |
 | Select a runtime profile | `rageflow profile import <name> --from <data folder>` copies settings, bindings and saves once; `profile = "<name>"` in a scenario. `rageflow profile candidates` lists data folders on the PC, including America's Launcher's, read-only | done |
