@@ -52,6 +52,22 @@ jobs:
           $img.Save("shots/app-on-windows-runner.png", [System.Drawing.Imaging.ImageFormat]::Png)
           if ($p.HasExited) { Write-Error "rageflow-app.exe exited with code $($p.ExitCode)"; exit 1 }
           Write-Output "rageflow-app.exe still running after 20 s"
+          # Read what the page drew through UI Automation: the sidebar and the
+          # panels are made by the page's JavaScript, so finding them shows
+          # the scripts ran under the content security policy.
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+          $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+          if ($win) {
+            $names = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+              ForEach-Object { $_.Current.Name } | Where-Object { $_ -and $_.Length -lt 80 } | Select-Object -Unique -First 60
+            Write-Output "Window: $($win.Current.Name)"
+            Write-Output ("Text in the window: " + ($names -join " | "))
+            foreach ($want in "Dashboard", "Runtimes", "Benchmark", "Optimization", "Hardware") {
+              if ($names -contains $want) { Write-Output "found: $want" } else { Write-Output "NOT FOUND: $want" }
+            }
+          } else { Write-Output "no window found for the process" }
           Stop-Process -Id $p.Id -Force
       - uses: actions/upload-artifact@v4
         continue-on-error: true
