@@ -1,0 +1,31 @@
+[package]
+name = "rageflow-gui"
+description = "RAGEFLOW desktop app (Tauri 2) over RAGEFLOW Core"
+version.workspace = true
+edition.workspace = true
+# Tauri 2 needs a newer compiler than the Core and CLI.
+rust-version = "1.92"
+publish.workspace = true
+
+[[bin]]
+name = "rageflow-app"
+path = "src/main.rs"
+
+[features]
+default = ["custom-protocol"]
+# Serve the bundled UI from the binary (Tauri's production mode).
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rageflow-core.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[lints]
+workspace = true

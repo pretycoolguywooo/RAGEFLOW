@@ -19,3 +19,6 @@ dist/
 
 # Synthetic test logs are part of the tests
 !crates/rageflow-core/tests/fixtures/*.log
+
+# Tauri's generated schemas
+crates/rageflow-gui/gen/

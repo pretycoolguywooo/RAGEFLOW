@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rageflow-core", "crates/rageflow-cli"]
+members = ["crates/rageflow-core", "crates/rageflow-cli", "crates/rageflow-gui"]
 
 [workspace.package]
 version = "0.1.0"
