@@ -6,6 +6,11 @@ use std::process::{Command, Output};
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rageflow"));
     c.env_remove("RAGEFLOW_VODKA");
+    // Never the real RAGEFLOW folder of the machine running the tests.
+    c.env(
+        "RAGEFLOW_HOME",
+        std::env::temp_dir().join(format!("rageflow-cli-home-{}", std::process::id())),
+    );
     c
 }
 
@@ -157,4 +162,65 @@ fn analyze_and_compare_fixtures() {
         .unwrap();
     assert!(o.status.success(), "a bad log is reported, not a crash: {}", text(&o));
     assert!(text(&o).contains("NOT SCORED"));
+}
+
+/// Layout only: these bytes are not a working vodka.exe and are never started.
+fn fake_runtime(root: &Path) {
+    std::fs::create_dir_all(root.join("D3D12")).unwrap();
+    std::fs::create_dir_all(root.join("shader-replace")).unwrap();
+    std::fs::write(root.join("vodka.exe"), b"MZ VODKA-BUILD-ID:dev; VODKA-CPU:x86-64-v3;").unwrap();
+    std::fs::write(root.join("D3D12/D3D12Core.dll"), b"agility").unwrap();
+    std::fs::write(root.join("shader-replace/0123456789abcdef.pixel.dxil"), b"dxil").unwrap();
+}
+
+#[test]
+fn runtime_manager_round_trip() {
+    let d = scratch("runtime");
+    let home = d.join("home");
+    let rt = d.join("upstream");
+    fake_runtime(&rt);
+    let run = |args: &[&str]| bin().env("RAGEFLOW_HOME", &home).args(args).output().unwrap();
+    let rts = rt.to_str().unwrap();
+    let o = run(&["runtime", "inspect", rts]);
+    assert!(o.status.success() && text(&o).contains("agility"), "{}", text(&o));
+    let o = run(&["runtime", "add", "up", rts, "--version", "0.8.1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = run(&["runtime", "list", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["runtimes"][0]["name"], "up");
+    assert_eq!(v["runtimes"][0]["version"], "0.8.1");
+    assert!(run(&["runtime", "verify", "up"]).status.success());
+
+    // A run needs the game; RAGEFLOW reads no launcher's settings to find it.
+    let sc = d.join("s.toml");
+    std::fs::write(&sc, "name = 'x'\nruntime = 'up'\n").unwrap();
+    let o = run(&["run", sc.to_str().unwrap(), "--out", d.join("runs").to_str().unwrap()]);
+    assert!(!o.status.success() && text(&o).contains("game_exe"), "{}", text(&o));
+
+    std::fs::remove_file(rt.join("D3D12/D3D12Core.dll")).unwrap();
+    let o = run(&["runtime", "verify", "up"]);
+    assert!(!o.status.success() && text(&o).contains("CHANGED"), "{}", text(&o));
+    std::fs::write(
+        &sc,
+        "name = 'x'\nruntime = 'up'\ngame_exe = 'C:/nowhere/game_scarlett_master.exe'\n",
+    )
+    .unwrap();
+    let o = run(&["run", sc.to_str().unwrap(), "--out", d.join("runs").to_str().unwrap()]);
+    assert!(!o.status.success() && text(&o).contains("has changed"), "{}", text(&o));
+    assert!(!d.join("runs").exists());
+
+    let o = run(&["runtime", "remove", "up", "--delete-files"]);
+    assert!(
+        o.status.success() && text(&o).contains("no files were deleted"),
+        "{}",
+        text(&o)
+    );
+    assert!(rt.join("vodka.exe").is_file(), "a registered folder is never deleted");
+    let o = run(&[
+        "runtime",
+        "add",
+        "launcher",
+        d.join("upstream/vodka-launcher.exe").to_str().unwrap(),
+    ]);
+    assert!(!o.status.success());
 }

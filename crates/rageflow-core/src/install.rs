@@ -117,6 +117,56 @@ fn registry_install_dir() -> Option<PathBuf> {
     None
 }
 
+/// A VODKA data folder found on this PC, for importing a profile from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DataCandidate {
+    pub path: PathBuf,
+    /// The folder under `%LOCALAPPDATA%` it was found in.
+    pub found_under: String,
+}
+
+/// VODKA data folders (holding `7952987A`) under `%LOCALAPPDATA%`, looked
+/// for the way VODKA's own launcher does (`platform/windows/paths.rs`
+/// `save_candidates`): `larp\data`, then `data` one or two levels inside any
+/// folder whose name has `larp`, `americas`, `gta` or `vodka` in it. That
+/// covers folders other launchers made (such as America's Launcher). Only
+/// read, to offer as a source for `rageflow profile import`.
+pub fn data_candidates(env: &Env) -> Vec<DataCandidate> {
+    let mut out = Vec::new();
+    let Some(local) = env.path("LOCALAPPDATA") else {
+        return out;
+    };
+    let mut push = |p: PathBuf, under: String| {
+        if p.join(crate::profile::TITLE_DIR).is_dir() && !out.iter().any(|c: &DataCandidate| c.path == p) {
+            out.push(DataCandidate {
+                path: p,
+                found_under: under,
+            });
+        }
+    };
+    push(local.join("larp").join("data"), "larp".into());
+    let Ok(entries) = std::fs::read_dir(&local) else {
+        return out;
+    };
+    let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !["larp", "americas", "gta", "vodka"].iter().any(|k| lower.contains(k)) || !e.path().is_dir() {
+            continue;
+        }
+        push(e.path().join("data"), name.clone());
+        for sub in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+            push(sub.path().join("data"), name.clone());
+            for deeper in std::fs::read_dir(sub.path()).into_iter().flatten().flatten() {
+                push(deeper.path().join("data"), name.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Candidate `vodka.exe` paths in the order they are tried.
 pub fn candidates(env: &Env) -> Vec<Located> {
     let mut out = Vec::new();
@@ -422,5 +472,29 @@ mod tests {
             i.warnings
         );
         assert!(i.warnings.iter().any(|w| w.contains("7952987A")));
+    }
+
+    #[test]
+    fn data_candidates_cover_other_launchers() {
+        let s = Scratch::new("install-candidates");
+        let local = s.0.join("Local");
+        for p in [
+            "larp/data/7952987A",
+            "AmericasLauncher/runners/vodka/data/7952987A",
+            "AmericasLauncher/empty/data",
+            "Unrelated/data/7952987A",
+        ] {
+            fs::create_dir_all(local.join(p)).unwrap();
+        }
+        let mk = env_of(HashMap::from([("LOCALAPPDATA", local.display().to_string())]), None);
+        let (var, reg) = mk();
+        let env = Env {
+            var: &*var,
+            registry_install_dir: &*reg,
+        };
+        let c = data_candidates(&env);
+        let found: Vec<_> = c.iter().map(|c| c.found_under.as_str()).collect();
+        assert_eq!(found, vec!["larp", "AmericasLauncher"], "{c:?}");
+        assert!(c[1].path.ends_with("AmericasLauncher/runners/vodka/data"));
     }
 }

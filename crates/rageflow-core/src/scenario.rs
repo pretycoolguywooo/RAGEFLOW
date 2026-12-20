@@ -11,7 +11,16 @@ use std::path::{Path, PathBuf};
 
 /// Variables RAGEFLOW sets itself for every run. A scenario may not override
 /// them, because they keep the run isolated and observable.
-pub const RESERVED_ENV: &[&str] = &["LARP_DATA_DIR", "LARP_LOG_FILE", "LARP_LOG", "NO_COLOR"];
+pub const RESERVED_ENV: &[&str] = &[
+    "LARP_DATA_DIR",
+    "LARP_LOG_FILE",
+    "LARP_LOG",
+    "NO_COLOR",
+    "LARP_MNK_BINDINGS",
+    "LARP_CACHE_DIR",
+    "LARP_GAME_DIR",
+    "LARP_SHADER_REPLACE",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,14 +30,33 @@ pub struct Scenario {
     /// Group label for comparisons, e.g. "A" for the baseline, "B" for a change.
     #[serde(default = "default_label")]
     pub label: String,
+    /// A runtime registered with `rageflow runtime add` or `install`, by name.
+    /// The usual way to pick what runs; `vodka_exe` is the other.
+    pub runtime: Option<String>,
+    /// A `vodka.exe` path, used without registering it.
     pub vodka_exe: Option<PathBuf>,
-    /// The title executable (`game_scarlett_master.exe`).
+    /// The title executable (`game_scarlett_master.exe`); its folder is the game folder.
     pub game_exe: Option<PathBuf>,
+    /// A RAGEFLOW profile (`rageflow profile import`) to copy settings,
+    /// bindings and saves from. The other way is `source_data_dir`.
+    pub profile: Option<String>,
+    /// The shader cache to give vodka.exe. Default: RAGEFLOW's own cache for
+    /// the runtime (`<home>/cache/<runtime>`), so VODKA's own cache is never written.
+    pub cache_dir: Option<PathBuf>,
+    /// Pass `-skipToIIS` to the title, as VODKA's launcher does by default.
+    #[serde(default = "yes")]
+    pub skip_intro: bool,
+    /// `vodka.exe run --stream-budget` in MB.
+    pub stream_budget_mb: Option<u64>,
+    /// `vodka.exe run --card-budget` in MB.
+    pub card_budget_mb: Option<u64>,
     /// `series-s` or `series-x`, passed to `vodka.exe run --console`.
     #[serde(default = "default_console")]
     pub console: String,
-    /// The player's VODKA data folder to copy settings and saves from.
+    /// A VODKA data folder (holding `7952987A`) to copy settings and saves from.
     pub source_data_dir: Option<PathBuf>,
+    /// A `bindings.ini` to copy; default `<source_data_dir>/bindings.ini`.
+    pub bindings: Option<PathBuf>,
     /// Use the player's settings and saves as the starting point (default true).
     #[serde(default = "yes")]
     pub copy_player_data: bool,
@@ -146,6 +174,31 @@ impl Scenario {
         );
         ensure!((1..=20).contains(&self.repeats), "repeats must be 1-20");
         ensure!(self.hitch_ms > 0, "hitch_ms must be above 0");
+        ensure!(
+            !(self.runtime.is_some() && self.vodka_exe.is_some()),
+            "set runtime or vodka_exe, not both"
+        );
+        if let Some(r) = &self.runtime {
+            ensure!(crate::runtime::valid_name(r), "runtime {r:?} is not a runtime name");
+        }
+        ensure!(
+            !(self.profile.is_some() && self.source_data_dir.is_some()),
+            "set profile or source_data_dir, not both"
+        );
+        if let Some(p) = &self.profile {
+            ensure!(
+                crate::runtime::valid_name(p),
+                "profile {p:?} must be 1-40 letters, digits, - or _"
+            );
+        }
+        for (name, v) in [
+            ("stream_budget_mb", self.stream_budget_mb),
+            ("card_budget_mb", self.card_budget_mb),
+        ] {
+            if let Some(v) = v {
+                ensure!((256..=65_536).contains(&v), "{name} must be 256-65536 MB");
+            }
+        }
         for (k, v) in &self.env {
             ensure!(
                 !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
@@ -180,15 +233,23 @@ impl Scenario {
 }
 
 const TEMPLATE: &str = r#"# RAGEFLOW benchmark scenario.
-# Paths left out are detected (VODKA install, game folder, your data folder).
+# RAGEFLOW starts vodka.exe itself; no other launcher is used or read.
 
 name = "city-walk"
 label = "A"                 # "A" = baseline; use "B", "C"... for changed runs
 console = "series-s"        # or "series-x"
 
-# vodka_exe = 'C:\Users\you\AppData\Local\VODKA\vodka.exe'
+# Which runtime: a name from `rageflow runtime list` (or vodka_exe = a path).
+# runtime = "upstream-0.8.1"
 # game_exe = 'D:\Games\Title\game_scarlett_master.exe'
+
+# Settings, bindings and saves to start from: a profile from
+# `rageflow profile import`, or a VODKA data folder (only ever copied).
+# profile = "main"
 # source_data_dir = 'C:\Users\you\AppData\Local\larp\data'
+
+# skip_intro = true         # -skipToIIS, as VODKA's launcher does
+# cache_dir = 'D:\RAGEFLOW\cache\upstream'   # default: RAGEFLOW's own per-runtime cache
 
 warmup_s = 60               # after the first frame, before measuring
 measure_s = 120
@@ -224,6 +285,8 @@ mod tests {
         assert!(s.copy_player_data);
         assert!(!s.allow_frame_generation);
         assert!(s.env.is_empty());
+        assert!(s.skip_intro);
+        assert!(s.runtime.is_none() && s.cache_dir.is_none());
     }
 
     #[test]
@@ -246,6 +309,12 @@ mod tests {
             "name = 'x'\nunknown_field = 1",
             "name = 'x'\n[settings]\ntaa = \"0\\nx=1\"",
             "not toml at all [[[",
+            "name = 'x'\nruntime = 'a'\nvodka_exe = 'C:/v/vodka.exe'",
+            "name = 'x'\nprofile = 'p'\nsource_data_dir = 'C:/d'",
+            "name = 'x'\nruntime = '../up'",
+            "name = 'x'\ncard_budget_mb = 10",
+            "name = 'x'\n[env]\nLARP_MNK_BINDINGS = 'C:/b.ini'",
+            "name = 'x'\n[env]\nLARP_CACHE_DIR = 'C:/c'",
         ];
         for text in bad {
             assert!(Scenario::parse(text).is_err(), "accepted: {text}");

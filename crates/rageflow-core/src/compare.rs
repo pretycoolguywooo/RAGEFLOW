@@ -15,6 +15,10 @@ pub const COMPARE_SCHEMA: &str = "rageflow.compare.v1";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupSummary {
     pub label: String,
+    /// The runtimes the group's scored runs used: `name version build`, or
+    /// `unregistered` for runs started from a bare vodka.exe.
+    #[serde(default)]
+    pub runtimes: Vec<String>,
     pub runs: Vec<String>,
     pub skipped: Vec<String>,
     pub metrics: BTreeMap<String, Spread>,
@@ -97,8 +101,23 @@ fn summarize(label: &str, runs: &[&RunReport]) -> GroupSummary {
             metrics.insert((*name).to_owned(), s);
         }
     }
+    let mut runtimes: Vec<String> = scored
+        .iter()
+        .map(|r| match &r.config.runtime {
+            Some(rt) => format!(
+                "{} {} {}",
+                rt.name,
+                rt.version.as_deref().unwrap_or("?"),
+                rt.build_id.as_deref().unwrap_or("no-build-id")
+            ),
+            None => "unregistered".into(),
+        })
+        .collect();
+    runtimes.sort();
+    runtimes.dedup();
     GroupSummary {
         label: label.to_owned(),
+        runtimes,
         runs: scored.iter().map(|r| r.id.clone()).collect(),
         skipped: skipped
             .iter()
@@ -160,12 +179,30 @@ pub fn compare(runs: &[RunReport], baseline: &str) -> Result<Comparison> {
     }
     let mut notes = Vec::new();
     let baseline_summary = summarize(baseline, base_runs);
+    let mixed = |g: &GroupSummary, notes: &mut Vec<String>| {
+        if g.runtimes.len() > 1 {
+            notes.push(format!(
+                "{}: runs used different runtimes ({}); a group should hold one build",
+                g.label,
+                g.runtimes.join(", ")
+            ));
+        }
+    };
+    mixed(&baseline_summary, &mut notes);
     let mut candidates = Vec::new();
     for (label, rs) in &groups {
         if *label == baseline {
             continue;
         }
         let s = summarize(label, rs);
+        mixed(&s, &mut notes);
+        if s.runtimes != baseline_summary.runtimes {
+            notes.push(format!(
+                "{label} ran {} and {baseline} ran {}: this compares runtimes",
+                s.runtimes.join(", "),
+                baseline_summary.runtimes.join(", ")
+            ));
+        }
         if s.runs.len() < 3 || baseline_summary.runs.len() < 3 {
             notes.push(format!(
                 "{label}: {} scored runs against {} baseline runs; at least 3 each are needed before calling a change",
@@ -237,6 +274,45 @@ mod tests {
         assert!(fps.separated);
         assert_eq!(fps.better, Some(true));
         assert!((fps.change_pct - (32.0 - 30.0) / 30.0 * 100.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn runtime_comparison_is_named_and_mixed_groups_noted() {
+        let rt = |name: &str, build: &str| crate::runtime::RuntimeRef {
+            name: name.into(),
+            flavor: crate::runtime::Flavor::Upstream,
+            version: Some("0.8.1".into()),
+            build_id: Some(build.into()),
+            ownership: crate::runtime::Ownership::Registered,
+        };
+        let mut runs = vec![
+            run("A", "a1", 30.0, "off"),
+            run("A", "a2", 30.5, "off"),
+            run("A", "a3", 29.8, "off"),
+            run("B", "b1", 32.0, "off"),
+            run("B", "b2", 32.4, "off"),
+            run("B", "b3", 31.9, "off"),
+        ];
+        for r in &mut runs[..3] {
+            r.config.runtime = Some(rt("upstream", "aaa"));
+        }
+        for r in &mut runs[3..] {
+            r.config.runtime = Some(rt("rageflow", "bbb"));
+        }
+        let c = compare(&runs, "A").unwrap();
+        assert_eq!(c.baseline.runtimes, vec!["upstream 0.8.1 aaa"]);
+        assert!(
+            c.notes.iter().any(|n| n.contains("this compares runtimes")),
+            "{:?}",
+            c.notes
+        );
+        runs[5].config.runtime = Some(rt("rageflow", "ccc"));
+        let c = compare(&runs, "A").unwrap();
+        assert!(
+            c.notes.iter().any(|n| n.contains("B: runs used different runtimes")),
+            "{:?}",
+            c.notes
+        );
     }
 
     #[test]

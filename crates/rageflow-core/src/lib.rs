@@ -13,6 +13,7 @@ pub mod measured;
 pub mod profile;
 pub mod report;
 pub mod runner;
+pub mod runtime;
 pub mod scenario;
 pub mod stats;
 pub mod sysmon;

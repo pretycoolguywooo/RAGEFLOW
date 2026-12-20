@@ -214,6 +214,9 @@ impl VodkaSummary {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunConfig {
     pub vodka_exe: Option<String>,
+    /// The registered runtime the run used, if it was started through one.
+    #[serde(default)]
+    pub runtime: Option<crate::runtime::RuntimeRef>,
     pub console: Option<String>,
     pub env: BTreeMap<String, String>,
     pub settings_overrides: BTreeMap<String, String>,

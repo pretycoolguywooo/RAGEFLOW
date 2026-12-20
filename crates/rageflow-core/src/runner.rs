@@ -20,6 +20,7 @@ use crate::ingest::vodka_log::ParsedLog;
 use crate::install::VodkaInstall;
 use crate::profile;
 use crate::report::{self, RunConfig, RunReport};
+use crate::runtime::{Check, Level, RuntimeEntry, RuntimeRef};
 use crate::scenario::Scenario;
 use crate::sysmon::{Sampler, SystemLog};
 use crate::time;
@@ -43,54 +44,106 @@ pub struct Plan {
     /// Environment for the child on top of the cleaned inherited one.
     pub env: BTreeMap<String, String>,
     pub source_data_dir: Option<PathBuf>,
+    /// A bindings file to copy into each run (see [`profile`]).
+    pub bindings_source: Option<PathBuf>,
+    /// The shader cache given as `LARP_CACHE_DIR`; its `shaders` folder is
+    /// created before each run, as VODKA's launcher does.
+    pub cache_dir: Option<PathBuf>,
+    /// The title executable, for the checks before each run. `None` skips them.
+    pub title_exe: Option<PathBuf>,
     pub out_root: PathBuf,
     pub hardware: Option<serde_json::Value>,
     pub sample_every: Duration,
     pub vodka_exe: Option<PathBuf>,
+    pub runtime: Option<RuntimeRef>,
 }
 
-/// The launcher-equivalent environment for a VODKA install: runtime folders
-/// beside `vodka.exe` (or in the game's `bin` folder), the game and cache
-/// folders the player uses, and the replacement shaders.
-pub fn install_env(install: &VodkaInstall) -> BTreeMap<String, String> {
+/// What RAGEFLOW starts: one runtime folder and the game it runs.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// The runtime folder holding `vodka.exe`.
+    pub root: PathBuf,
+    pub game_dir: PathBuf,
+    /// The shader cache for this runtime (RAGEFLOW's own unless the scenario names another).
+    pub cache_dir: PathBuf,
+    /// `None` uses `<root>/shader-replace`.
+    pub shader_replace: Option<PathBuf>,
+    pub runtime: Option<RuntimeRef>,
+}
+
+impl Target {
+    pub fn exe(&self) -> PathBuf {
+        self.root.join(crate::runtime::EXE)
+    }
+
+    pub fn from_entry(e: &RuntimeEntry, game_dir: PathBuf, cache_dir: PathBuf) -> Target {
+        Target {
+            root: e.root.clone(),
+            game_dir,
+            cache_dir,
+            shader_replace: None,
+            runtime: Some(e.reference()),
+        }
+    }
+
+    /// A `vodka.exe` found by [`crate::install`], not registered as a runtime.
+    pub fn from_install(install: &VodkaInstall, game_dir: PathBuf, cache_dir: PathBuf) -> Target {
+        Target {
+            root: install.dir.clone(),
+            game_dir,
+            cache_dir,
+            shader_replace: install.shader_replace.clone(),
+            runtime: None,
+        }
+    }
+}
+
+/// The environment VODKA's own launcher gives `vodka.exe` for Play with its
+/// default settings (launcher `process/environment.rs`, v0.8.1), for one
+/// runtime folder: runtime libraries beside `vodka.exe` (or in the game's
+/// `bin` folder), the game, cache and replacement-shader folders, and the
+/// launcher's fixed defaults. Settings the launcher passes only as
+/// variables are given their default values, so a run starts the way Play
+/// does; a scenario's `[env]` changes them for an experiment.
+pub fn launch_env(t: &Target) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     let s = |p: &Path| p.display().to_string();
-    let game = install.game_dir.value().map(|g| g.path.clone());
     let runtime = |name: &str, marker: &str| -> Option<PathBuf> {
-        [
-            Some(install.dir.join(name)),
-            game.as_ref().map(|g| g.join("bin").join(name)),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|d| d.join(marker).is_file())
+        [t.root.join(name), t.game_dir.join("bin").join(name)]
+            .into_iter()
+            .find(|d| d.join(marker).is_file())
     };
     env.insert(
         "LARP_DLSS_PATH".into(),
-        s(&runtime("dlss", "nvngx_dlss.dll").unwrap_or(install.dir.join("dlss"))),
+        s(&runtime("dlss", "nvngx_dlss.dll").unwrap_or(t.root.join("dlss"))),
     );
     env.insert(
         "LARP_FSR_PATH".into(),
-        s(&runtime("fsr", "amd_fidelityfx_loader_dx12.dll").unwrap_or(install.dir.join("fsr"))),
+        s(&runtime("fsr", "amd_fidelityfx_loader_dx12.dll").unwrap_or(t.root.join("fsr"))),
     );
     env.insert(
         "LARP_XESS_PATH".into(),
         s(&runtime("xess", "libxess.dll")
             .or_else(|| runtime("xess", "libxess_fg.dll"))
-            .unwrap_or(install.dir.join("xess"))),
+            .unwrap_or(t.root.join("xess"))),
     );
     if let Some(d) = runtime("streamline", "sl.interposer.dll") {
         env.insert("LARP_STREAMLINE_DIR".into(), s(&d));
     }
-    if let Some(d) = &install.shader_replace {
-        env.insert("LARP_SHADER_REPLACE".into(), s(d));
-    }
-    if let Some(g) = &game {
-        env.insert("LARP_GAME_DIR".into(), s(g));
-    }
-    // The player's own shader cache, so runs are warm as in normal play.
-    if let Some(c) = install.cache_dir.value() {
-        env.insert("LARP_CACHE_DIR".into(), s(&c.path));
+    env.insert(
+        "LARP_SHADER_REPLACE".into(),
+        s(t.shader_replace.as_deref().unwrap_or(&t.root.join("shader-replace"))),
+    );
+    env.insert("LARP_GAME_DIR".into(), s(&t.game_dir));
+    env.insert("LARP_CACHE_DIR".into(), s(&t.cache_dir));
+    // The launcher's fixed values and defaults for variable-only settings.
+    for (k, v) in [
+        ("LARP_RT", "hardware"),
+        ("LARP_ULTRAWIDE", "0"),
+        ("LARP_LAZY_PIPELINES", "0"),
+        ("LARP_PERF_OVERLAY", "0"),
+    ] {
+        env.insert(k.into(), v.into());
     }
     env
 }
@@ -100,6 +153,7 @@ pub fn run_env(
     base: &BTreeMap<String, String>,
     scenario: &Scenario,
     data_dir: &Path,
+    bindings: &Path,
     log_file: &Path,
 ) -> BTreeMap<String, String> {
     let mut env = base.clone();
@@ -118,47 +172,92 @@ pub fn run_env(
     }
     // Last, so nothing can redirect them.
     env.insert("LARP_DATA_DIR".into(), data_dir.display().to_string());
+    env.insert("LARP_MNK_BINDINGS".into(), bindings.display().to_string());
     env.insert("LARP_LOG_FILE".into(), log_file.display().to_string());
     env
 }
 
-/// Build a plan for a real VODKA installation.
+/// The `vodka.exe` arguments for Play, as VODKA's launcher builds them.
+pub fn play_args(scenario: &Scenario, title_exe: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "run".into(),
+        title_exe.as_os_str().to_owned(),
+        "--execute".into(),
+        "--console".into(),
+        scenario.console.clone().into(),
+    ];
+    for (flag, v) in [
+        ("--stream-budget", scenario.stream_budget_mb),
+        ("--card-budget", scenario.card_budget_mb),
+    ] {
+        if let Some(v) = v {
+            args.push(flag.into());
+            args.push(v.to_string().into());
+        }
+    }
+    args.push("--".into());
+    if scenario.skip_intro {
+        args.push("-skipToIIS".into());
+    }
+    args
+}
+
+/// Build a plan for one runtime and game.
 pub fn plan(
     scenario: Scenario,
-    install: &VodkaInstall,
-    game_exe: &Path,
+    target: &Target,
+    source_data_dir: Option<PathBuf>,
+    bindings_source: Option<PathBuf>,
     out_root: &Path,
     hardware: Option<serde_json::Value>,
 ) -> Result<Plan> {
-    if !game_exe.is_file() {
-        bail!("the title executable {} does not exist", game_exe.display());
+    let title = target.game_dir.join(crate::install::TITLE_EXE);
+    if !title.is_file() {
+        bail!("the title executable {} does not exist", title.display());
     }
-    let source_data_dir = if scenario.copy_player_data {
-        scenario
-            .source_data_dir
-            .clone()
-            .or_else(|| install.data_dir.value().map(|d| d.path.clone()))
-    } else {
-        None
-    };
+    let exe = target.exe();
     Ok(Plan {
-        program: install.exe.clone(),
-        args: vec![
-            "run".into(),
-            game_exe.as_os_str().to_owned(),
-            "--execute".into(),
-            "--console".into(),
-            scenario.console.clone().into(),
-        ],
-        cwd: install.dir.clone(),
-        env: install_env(install),
-        source_data_dir,
+        program: exe.clone(),
+        args: play_args(&scenario, &title),
+        cwd: target.root.clone(),
+        env: launch_env(target),
+        source_data_dir: if scenario.copy_player_data {
+            source_data_dir
+        } else {
+            None
+        },
+        bindings_source: if scenario.copy_player_data {
+            bindings_source
+        } else {
+            None
+        },
+        cache_dir: Some(target.cache_dir.clone()),
+        title_exe: Some(title),
         out_root: out_root.to_path_buf(),
         hardware,
         sample_every: Duration::from_secs(1),
-        vodka_exe: Some(install.exe.clone()),
+        vodka_exe: Some(exe),
+        runtime: target.runtime.clone(),
         scenario,
     })
+}
+
+/// Run the plan's checks; an error names every fatal one.
+pub fn check(plan: &Plan) -> Result<Vec<Check>> {
+    let Some(title) = &plan.title_exe else {
+        return Ok(Vec::new());
+    };
+    let cache = plan.cache_dir.clone().unwrap_or_else(|| plan.out_root.clone());
+    let checks = crate::runtime::preflight(&plan.cwd, title, &cache);
+    let fatal: Vec<&str> = checks
+        .iter()
+        .filter(|c| c.level == Level::Fatal)
+        .map(|c| c.text.as_str())
+        .collect();
+    if !fatal.is_empty() {
+        bail!("vodka.exe was not started:\n- {}", fatal.join("\n- "));
+    }
+    Ok(checks)
 }
 
 #[derive(Debug)]
@@ -375,14 +474,31 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
     let started = time::now_secs();
     let id = format!("{}-{}-{}-r{repeat}", sc.name, sc.label, time::compact(started));
     let dir = plan.out_root.join(&sc.name).join(&id);
+    let checks = check(plan)?;
+    // Held for the whole run when the folder has VODKA's own launcher lock.
+    let _lease = crate::runtime::lease(&plan.cwd)?;
+    if let Some(cache) = &plan.cache_dir {
+        let shaders = cache.join("shaders");
+        std::fs::create_dir_all(&shaders)
+            .with_context(|| format!("creating the shader cache {}", shaders.display()))?;
+    }
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let prof = profile::prepare(&dir, plan.source_data_dir.as_deref(), &sc.settings)?;
-    let mut warnings = Vec::new();
+    let prof = profile::prepare(
+        &dir,
+        plan.source_data_dir.as_deref(),
+        plan.bindings_source.as_deref(),
+        &sc.settings,
+    )?;
+    let mut warnings: Vec<String> = checks
+        .iter()
+        .filter(|c| c.level == Level::Warn)
+        .map(|c| c.text.clone())
+        .collect();
     if plan.source_data_dir.is_none() {
         warnings.push("no source data folder: the run started from VODKA's default settings and no save".into());
     }
     let log_file = dir.join("vodka.log");
-    let env = run_env(&plan.env, sc, &prof.data_dir, &log_file);
+    let env = run_env(&plan.env, sc, &prof.data_dir, &prof.bindings_file, &log_file);
 
     let mut cmd = Command::new(&plan.program);
     cmd.args(&plan.args)
@@ -401,7 +517,7 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
         dir.join("launch.json"),
         serde_json::to_string_pretty(&serde_json::json!({
             "program": plan.program, "args": plan.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(),
-            "cwd": plan.cwd, "env": env, "profile": prof,
+            "cwd": plan.cwd, "env": env, "profile": prof, "runtime": plan.runtime, "checks": checks,
         }))? + "\n",
     )?;
 
@@ -515,6 +631,7 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
 
     let config = RunConfig {
         vodka_exe: plan.vodka_exe.as_ref().map(|p| p.display().to_string()),
+        runtime: plan.runtime.clone(),
         console: Some(sc.console.clone()),
         env: sc.env.clone(),
         settings_overrides: sc.settings.clone(),
@@ -621,10 +738,14 @@ mod tests {
             cwd: root.to_path_buf(),
             env,
             source_data_dir: None,
+            bindings_source: None,
+            cache_dir: None,
+            title_exe: None,
             out_root: root.join("runs"),
             hardware: None,
             sample_every: Duration::from_millis(200),
             vodka_exe: None,
+            runtime: None,
         }
     }
 
@@ -632,8 +753,15 @@ mod tests {
     fn env_is_isolated_and_native_by_default() {
         let sc = Scenario::parse("name = 'x'\n[env]\nLARP_RT_SCOPED_BARRIERS = '1'").unwrap();
         let base = BTreeMap::from([("LARP_CACHE_DIR".to_owned(), "C:/cache".to_owned())]);
-        let env = run_env(&base, &sc, Path::new("D:/run/data"), Path::new("D:/run/vodka.log"));
+        let env = run_env(
+            &base,
+            &sc,
+            Path::new("D:/run/data"),
+            Path::new("D:/run/data/bindings.ini"),
+            Path::new("D:/run/vodka.log"),
+        );
         assert_eq!(env["LARP_DATA_DIR"], "D:/run/data");
+        assert_eq!(env["LARP_MNK_BINDINGS"], "D:/run/data/bindings.ini");
         assert_eq!(env["LARP_FRAME_GENERATION"], "off");
         assert_eq!(env["LARP_RT_SCOPED_BARRIERS"], "1");
         assert_eq!(env["LARP_CACHE_DIR"], "C:/cache");

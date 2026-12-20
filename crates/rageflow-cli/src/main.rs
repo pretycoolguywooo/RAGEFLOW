@@ -1,17 +1,17 @@
 //! `rageflow`: the RAGEFLOW Core command line.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use rageflow_core::export::{RunData, find_runs, read_run, write_compare, write_run};
 use rageflow_core::hwinfo::{self, AdapterKind, HardwareInfo};
 use rageflow_core::ingest::presentmon::{self, ProcessFilter};
 use rageflow_core::ingest::vodka_log::ParsedLog;
-use rageflow_core::install;
 use rageflow_core::report::{RunConfig, RunReport};
 use rageflow_core::runner::{self, Collected, Meta};
 use rageflow_core::scenario::Scenario;
 use rageflow_core::sysmon::SystemLog;
 use rageflow_core::{Measured, compare, time};
+use rageflow_core::{install, profile, runtime};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -54,11 +54,25 @@ enum Cmd {
         /// Where run folders go.
         #[arg(long, default_value = "runs")]
         out: PathBuf,
+        /// A registered runtime, by name (overrides the scenario's `runtime`).
+        #[arg(long, conflicts_with = "vodka")]
+        runtime: Option<String>,
+        /// A vodka.exe to use without registering it.
         #[arg(long)]
         vodka: Option<PathBuf>,
-        /// The title executable, if not found from the launcher's settings.
+        /// The title executable (overrides the scenario's `game_exe`).
         #[arg(long)]
         game: Option<PathBuf>,
+    },
+    /// Manage the vodka.exe builds RAGEFLOW can start (upstream VODKA, VODKA-RAGEFLOW).
+    Runtime {
+        #[command(subcommand)]
+        cmd: RuntimeCmd,
+    },
+    /// Named settings, bindings and saves that runs start from.
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
     },
     /// Analyse an existing VODKA log (and optional PresentMon CSV) without running anything.
     Analyze {
@@ -89,6 +103,259 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum RuntimeCmd {
+    /// List registered runtimes.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look at a runtime folder without registering it. Changes nothing.
+    Inspect {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register an existing runtime folder. RAGEFLOW only reads it, never writes or deletes there.
+    Add {
+        name: String,
+        /// The folder holding vodka.exe, or vodka.exe itself.
+        path: PathBuf,
+        /// The version, if `vodka.exe --version` should not be run to find it.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Copy a runtime build into RAGEFLOW's own folder and register it.
+    Install {
+        name: String,
+        /// A build or extracted release folder holding vodka.exe.
+        from: PathBuf,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Replace a runtime RAGEFLOW installed with a newer build, keeping the old one for a rollback.
+    Update {
+        name: String,
+        from: PathBuf,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Go back to the build an update replaced.
+    Rollback { name: String },
+    /// Check runtime files against the hashes recorded when they were added.
+    Verify {
+        /// One runtime; all when left out.
+        name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a runtime. Files are deleted only for runtimes RAGEFLOW installed, and only with --delete-files.
+    Remove {
+        name: String,
+        #[arg(long)]
+        delete_files: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    /// Copy settings, bindings and saves from a VODKA data folder into a new profile.
+    Import {
+        name: String,
+        /// A VODKA data folder (holding 7952987A). See `rageflow profile candidates`.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// A bindings.ini to copy (VODKA keeps it in the game folder).
+        #[arg(long)]
+        bindings: Option<PathBuf>,
+    },
+    List,
+    /// VODKA data folders found on this PC, including other launchers' folders. Read-only.
+    Candidates,
+}
+
+fn print_runtime(e: &runtime::RuntimeEntry) {
+    println!(
+        "{:<20} {:?} {:?}  version {}  build {}",
+        e.name,
+        e.flavor,
+        e.ownership,
+        e.version.as_deref().unwrap_or("unknown"),
+        e.build_id.as_deref().unwrap_or("none")
+    );
+    println!("{:<20} {} ({} files)", "", e.root.display(), e.files.len());
+    if let Some(p) = &e.previous {
+        println!(
+            "{:<20} rollback: version {} build {}",
+            "",
+            p.version.as_deref().unwrap_or("unknown"),
+            p.build_id.as_deref().unwrap_or("none")
+        );
+    }
+}
+
+fn print_inspection(i: &runtime::Inspection) {
+    println!("vodka.exe      {}", i.exe.display());
+    println!("flavor         {:?}", i.flavor);
+    println!(
+        "build ID       {}",
+        if i.markers.build_ids.is_empty() {
+            "none".into()
+        } else {
+            i.markers.build_ids.join(", ")
+        }
+    );
+    println!(
+        "x86-64-v3      {}",
+        if i.markers.cpu_x86_64_v3 { "yes" } else { "no marker" }
+    );
+    for c in &i.components {
+        println!(
+            "{:<14} {:<8} {}{}",
+            c.id,
+            if c.present { "present" } else { "missing" },
+            c.what,
+            if c.need == runtime::Need::Required {
+                " (required)"
+            } else {
+                ""
+            }
+        );
+    }
+    for w in &i.warnings {
+        println!("warning        {w}");
+    }
+}
+
+fn version_or_probe(given: Option<String>, root: &Path) -> Option<String> {
+    given.or_else(|| match runtime::probe_version(&root.join(runtime::EXE)) {
+        Measured::Value(v) => Some(v),
+        Measured::Unavailable(r) => {
+            eprintln!("note: version unknown ({r})");
+            None
+        }
+    })
+}
+
+fn runtime_cmd(cmd: RuntimeCmd) -> Result<()> {
+    let home = runtime::Home::from_system()?;
+    match cmd {
+        RuntimeCmd::List { json } => {
+            let reg = runtime::Registry::load(&home)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reg)?);
+            } else if reg.runtimes.is_empty() {
+                println!("No runtimes yet. Add one with `rageflow runtime add <name> <folder>`.");
+            } else {
+                reg.runtimes.iter().for_each(print_runtime);
+            }
+        }
+        RuntimeCmd::Inspect { path, json } => {
+            let i = runtime::inspect(&path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&i)?);
+            } else {
+                print_inspection(&i);
+            }
+        }
+        RuntimeCmd::Add { name, path, version } => {
+            let root = runtime::inspect(&path)?.root;
+            let e = runtime::add(&home, &name, &path, version_or_probe(version, &root))?;
+            println!("Registered (read-only):");
+            print_runtime(&e);
+        }
+        RuntimeCmd::Install { name, from, version } => {
+            let root = runtime::inspect(&from)?.root;
+            let e = runtime::install(&home, &name, &from, version_or_probe(version, &root))?;
+            println!("Installed into RAGEFLOW's folder:");
+            print_runtime(&e);
+        }
+        RuntimeCmd::Update { name, from, version } => {
+            let root = runtime::inspect(&from)?.root;
+            let e = runtime::update(&home, &name, &from, version_or_probe(version, &root))?;
+            println!("Updated; the old build is kept for `rageflow runtime rollback {name}`:");
+            print_runtime(&e);
+        }
+        RuntimeCmd::Rollback { name } => {
+            let e = runtime::rollback(&home, &name)?;
+            println!("Rolled back:");
+            print_runtime(&e);
+        }
+        RuntimeCmd::Verify { name, json } => {
+            let reg = runtime::Registry::load(&home)?;
+            let list: Vec<&runtime::RuntimeEntry> = match &name {
+                Some(n) => vec![reg.require(n)?],
+                None => reg.runtimes.iter().collect(),
+            };
+            let reports = list.into_iter().map(runtime::verify).collect::<Result<Vec<_>>>()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reports)?);
+            } else {
+                for r in &reports {
+                    println!("{:<20} {}", r.name, if r.ok { "files unchanged" } else { "CHANGED" });
+                    for (what, list) in [
+                        ("missing (required)", &r.missing_required),
+                        ("missing", &r.missing),
+                        ("changed", &r.changed),
+                        ("added", &r.added),
+                    ] {
+                        if !list.is_empty() {
+                            println!("{:<20} {what}: {}", "", list.join(", "));
+                        }
+                    }
+                }
+            }
+            if reports.iter().any(|r| !r.ok) {
+                std::process::exit(1);
+            }
+        }
+        RuntimeCmd::Remove { name, delete_files } => {
+            let r = runtime::remove(&home, &name, delete_files)?;
+            if r.deleted.is_empty() {
+                println!("Forgot {name}; no files were deleted.");
+            } else {
+                for d in &r.deleted {
+                    println!("Deleted {}", d.display());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn profile_cmd(cmd: ProfileCmd) -> Result<()> {
+    let home = runtime::Home::from_system()?;
+    match cmd {
+        ProfileCmd::Import { name, from, bindings } => {
+            let p = profile::import(&home, &name, from.as_deref(), bindings.as_deref())?;
+            println!("Profile {} at {}", p.name, p.data_dir.display());
+            println!(
+                "copied: {}",
+                if p.imported.copied.is_empty() {
+                    "nothing (empty profile)".into()
+                } else {
+                    p.imported.copied.join(", ")
+                }
+            );
+        }
+        ProfileCmd::List => {
+            for n in profile::list(&home)? {
+                println!("{n}  {}", profile::profile_data_dir(&home, &n).display());
+            }
+        }
+        ProfileCmd::Candidates => {
+            let c = install::data_candidates(&install::system_env());
+            if c.is_empty() {
+                println!("No VODKA data folders found under %LOCALAPPDATA%.");
+            }
+            for d in c {
+                println!("{}  (in {})", d.path.display(), d.found_under);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn print_hw(h: &HardwareInfo) {
@@ -334,11 +601,14 @@ fn main() -> Result<()> {
             }
         }
         Cmd::InitScenario => print!("{}", Scenario::template()),
+        Cmd::Runtime { cmd } => runtime_cmd(cmd)?,
+        Cmd::Profile { cmd } => profile_cmd(cmd)?,
         Cmd::Run {
             scenario,
             label,
             repeats,
             out,
+            runtime: runtime_flag,
             vodka,
             game,
         } => {
@@ -349,18 +619,75 @@ fn main() -> Result<()> {
             if let Some(n) = repeats {
                 sc.repeats = n;
             }
+            if runtime_flag.is_some() || vodka.is_some() {
+                sc.runtime = runtime_flag.clone();
+                sc.vodka_exe = vodka.clone();
+            }
             sc.validate()?;
-            let inst = install::find(vodka.as_deref().or(sc.vodka_exe.as_deref()), &install::system_env())?;
-            let game_exe = game
-                .or(sc.game_exe.clone())
-                .or_else(|| inst.title_exe())
-                .context("no title executable: pass --game or set game_exe in the scenario")?;
+            let home = runtime::Home::from_system()?;
+            let game_exe = game.or(sc.game_exe.clone());
+            let (target, legacy_data) = if let Some(name) = &sc.runtime {
+                let reg = runtime::Registry::load(&home)?;
+                let e = reg.require(name)?;
+                let v = runtime::verify(e)?;
+                if !v.ok {
+                    bail!(
+                        "runtime {name} has changed since it was added (missing {:?}, changed {:?}, added {:?}); run `rageflow runtime verify {name}`, then update or add it again",
+                        v.missing,
+                        v.changed,
+                        v.added
+                    );
+                }
+                let game_exe = game_exe.context(
+                    "set game_exe in the scenario or pass --game: RAGEFLOW does not read other launchers' settings",
+                )?;
+                let game_dir = game_exe.parent().context("game_exe needs a folder")?.to_path_buf();
+                let cache = sc.cache_dir.clone().unwrap_or_else(|| home.cache_dir(&e.name));
+                (runner::Target::from_entry(e, game_dir, cache), None)
+            } else {
+                let inst = install::find(sc.vodka_exe.as_deref(), &install::system_env())?;
+                eprintln!(
+                    "note: {} is not a registered runtime; `rageflow runtime add` records its files and version",
+                    inst.exe.display()
+                );
+                let game_exe = game_exe
+                    .or_else(|| inst.title_exe())
+                    .context("no title executable: pass --game or set game_exe in the scenario")?;
+                let game_dir = game_exe.parent().context("game_exe needs a folder")?.to_path_buf();
+                let id = profile::fnv1a64(inst.exe.display().to_string().as_bytes());
+                let cache = sc
+                    .cache_dir
+                    .clone()
+                    .unwrap_or_else(|| home.cache_dir(&format!("unregistered-{}", &id[..12])));
+                let data = inst.data_dir.value().map(|d| d.path.clone());
+                (runner::Target::from_install(&inst, game_dir, cache), data)
+            };
+            let source = match &sc.profile {
+                Some(p) => {
+                    let d = profile::profile_data_dir(&home, p);
+                    ensure!(
+                        d.is_dir(),
+                        "no profile named {p:?}; make one with `rageflow profile import {p}`"
+                    );
+                    Some(d)
+                }
+                None => sc.source_data_dir.clone().or(legacy_data),
+            };
+            let bindings = sc.bindings.clone().or_else(|| {
+                let b = target.game_dir.join(profile::BINDINGS);
+                (sc.profile.is_none() && b.is_file()).then_some(b)
+            });
             let hw = hwinfo::detect();
             for n in hwinfo::check_target(&hw, &hwinfo::RTX3060_7800X3D) {
                 eprintln!("note: {n}");
             }
             let repeats = sc.repeats;
-            let plan = runner::plan(sc, &inst, &game_exe, &out, Some(serde_json::to_value(&hw)?))?;
+            let plan = runner::plan(sc, &target, source, bindings, &out, Some(serde_json::to_value(&hw)?))?;
+            for c in runner::check(&plan)? {
+                if c.level == runtime::Level::Warn {
+                    eprintln!("warning: {}", c.text);
+                }
+            }
             let mut reports = Vec::new();
             for r in 1..=repeats {
                 let outcome = runner::run_once(&plan, r, &mut |m| eprintln!("[run {r}/{repeats}] {m}"))?;
