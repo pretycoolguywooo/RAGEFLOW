@@ -315,7 +315,7 @@ RAGEFLOW Core works today against **upstream VODKA** builds. There is no fork te
 
 ### B.6.1 RAGEFLOW GUI (R3, 2026-12-20)
 
-The desktop app is `crates/rageflow-gui` (Tauri 2.13, binary `rageflow-app.exe`, shipped as `RAGEFLOW.exe` and an NSIS installer). How it sits over the Core:
+The desktop app is `crates/rageflow-gui` (Tauri 2.13, binary `rageflow-app.exe`, shipped as `RAGEFLOW-App.exe` and an NSIS installer). How it sits over the Core:
 
 - **No IPC process boundary.** B.2 sketched JSON over a named pipe. The app links RAGEFLOW Core directly and exposes it through Tauri commands (`src/commands.rs`), because the Core is a library and there is no separate RAGEFLOW service to talk to. A named pipe is still the plan for the fork's telemetry ring (B.3), which is a different thing.
 - **The Core stays the source of truth.** Commands return the Core's own types. The web UI (`ui/`, plain ES modules with no npm packages) computes no statistics: run figures come from `run.json`, comparisons from `compare::compare` / `compare_by_runtime`, graph points from the run's CSVs through `store::read_series`.

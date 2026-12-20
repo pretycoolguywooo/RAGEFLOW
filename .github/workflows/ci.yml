@@ -51,9 +51,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/rageflow.exe dist/
-          Copy-Item target/release/rageflow-app.exe dist/RAGEFLOW.exe
+          Copy-Item target/release/rageflow-app.exe dist/RAGEFLOW-App.exe
           Get-ChildItem target/release/bundle/nsis/*.exe | Copy-Item -Destination dist/
           Copy-Item README.md, docs/USAGE.md, docs/APP.md dist/
+          if ((Get-ChildItem dist -Filter *.exe).Count -ne 3) { Write-Error "expected rageflow.exe, RAGEFLOW-App.exe and the installer"; exit 1 }
           Get-ChildItem dist -Filter *.exe | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
           Get-Content dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

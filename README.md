@@ -6,7 +6,7 @@ RAGEFLOW is a Windows performance diagnostics, benchmarking and tuning tool for 
 
 ## The app
 
-`RAGEFLOW.exe` (Tauri 2) shows hardware, the active runtime and live performance, manages runtimes, runs and compares benchmarks, and manages runtime options per profile. Download it, or its installer, from the latest successful CI run's **rageflow-windows-x64** artifact. See [docs/APP.md](docs/APP.md).
+`RAGEFLOW-App.exe` (Tauri 2) shows hardware, the active runtime and live performance, manages runtimes, runs and compares benchmarks, and manages runtime options per profile. Download it, or its installer, from the latest successful CI run's **rageflow-windows-x64** artifact. See [docs/APP.md](docs/APP.md).
 
 ## Quick start (Windows, command line)
 

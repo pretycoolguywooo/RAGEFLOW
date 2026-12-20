@@ -73,7 +73,7 @@ R3: RAGEFLOW GUI v1, built over R1 (Measurement Foundation) and R1.1 (runtime ma
 - Runs record their runtime; comparisons name runtime A vs B and flag groups that mix builds.
 
 **R3 (RAGEFLOW desktop app, Tauri 2):**
-- `crates/rageflow-gui`: `rageflow-app.exe`, packaged as `RAGEFLOW.exe` plus an NSIS installer (current user). See docs/APP.md and ARCHITECTURE.md B.6.1.
+- `crates/rageflow-gui`: `rageflow-app.exe`, packaged as `RAGEFLOW-App.exe` plus an NSIS installer (current user). See docs/APP.md and ARCHITECTURE.md B.6.1.
 - **Dashboard:** hardware with target differences; the active runtime with version, build ID, CPU target and a file check; session status and progress; live FPS and frame time from VODKA's frame lines during a run; CPU, GPU 3D, RAM and VRAM graphs. Unreadable values say "unavailable" and why. Nothing is estimated.
 - **Runtime manager:** inspect a folder before adding; register (read-only) or copy into RAGEFLOW; set active; verify; update and roll back copies; remove.
 - **Benchmark:** saved scenarios (runtime, profile, title exe, route as an input script, PresentMon, warm-up, measured time, repeats, console, budgets, settings and env overrides); start and stop; phases and progress; live graphs and log; completed runs with frame-time, FPS and system graphs; comparison by label or by runtime; export of `compare.json`, `compare.csv` and `report.md`.
@@ -83,7 +83,7 @@ R3: RAGEFLOW GUI v1, built over R1 (Measurement Foundation) and R1.1 (runtime ma
 ## Current task
 
 R3 is built and pushed. Waiting on the user for:
-- a first start of `RAGEFLOW.exe` on the RTX 3060 PC (and the new `hwinfo`, which shows whether the card is still listed three times);
+- a first start of `RAGEFLOW-App.exe` on the RTX 3060 PC (and the new `hwinfo`, which shows whether the card is still listed three times);
 - approval of F0 (creating VODKA-RAGEFLOW), which no run of our own runtime can happen without.
 
 ## Files changed in R3
@@ -120,7 +120,7 @@ R3 is built and pushed. Waiting on the user for:
 
 ## Build status
 
-Linux and Windows builds on GitHub Actions for `development`: results for the R3 commits are in the task thread. The Windows job builds `rageflow.exe`, `RAGEFLOW.exe` and the installer, and starts the app for 15 s as an informational check.
+Linux and Windows builds on GitHub Actions for `development`: results for the R3 commits are in the task thread. The Windows job builds `rageflow.exe`, `RAGEFLOW-App.exe` and the installer, and starts the app for 15 s as an informational check.
 
 ## Latest commit
 
@@ -144,6 +144,6 @@ See `git log origin/development`. Hashes are reported in the task thread after e
 
 ## Next planned task
 
-1. On the PC: start `RAGEFLOW.exe`, add the upstream VODKA folder, import a profile, and run a three-repeat scenario of one route (docs/APP.md).
+1. On the PC: start `RAGEFLOW-App.exe`, add the upstream VODKA folder, import a profile, and run a three-repeat scenario of one route (docs/APP.md).
 2. With approval: F0, the VODKA-RAGEFLOW repository and its first CI build, with no runtime change.
 3. Then R2's `taa = 0` experiment, upstream vs VODKA-RAGEFLOW, compared in the app by runtime.

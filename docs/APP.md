@@ -1,6 +1,6 @@
 # The RAGEFLOW app (R3)
 
-`RAGEFLOW.exe` is the desktop app over RAGEFLOW Core. It does what the `rageflow` command does, in a window: it shows your hardware, manages runtimes, runs benchmarks, compares them and manages runtime options per profile. The command line stays as it is; both use the same Core and the same folder, `%LOCALAPPDATA%\RAGEFLOW` (or `RAGEFLOW_HOME`).
+`RAGEFLOW-App.exe` is the desktop app over RAGEFLOW Core. It does what the `rageflow` command does, in a window: it shows your hardware, manages runtimes, runs benchmarks, compares them and manages runtime options per profile. The command line stays as it is; both use the same Core and the same folder, `%LOCALAPPDATA%\RAGEFLOW` (or `RAGEFLOW_HOME`).
 
 RAGEFLOW never changes your VODKA installation, game files, saves or settings, and it does not use, read or change America's Launcher or VODKA's launcher.
 
@@ -8,7 +8,7 @@ RAGEFLOW never changes your VODKA installation, game files, saves or settings, a
 
 1. On GitHub, open the RAGEFLOW repository, then **Actions → CI**, and the newest successful run on `development`.
 2. Download **rageflow-windows-x64** under *Artifacts* and unzip it.
-3. Either run `RAGEFLOW.exe` from that folder (portable), or install with `RAGEFLOW_0.1.0_x64-setup.exe` (installs for your user only, no administrator rights).
+3. Either run `RAGEFLOW-App.exe` from that folder (portable), or install with `RAGEFLOW_0.1.0_x64-setup.exe` (installs for your user only, no administrator rights).
 4. Check the files against `SHA256SUMS.txt` with `Get-FileHash -Algorithm SHA256 <file>`.
 
 The app needs Microsoft Edge WebView2, which Windows 11 already has. The builds are not code-signed, so Windows SmartScreen may warn the first time; choose *More info → Run anyway* if you trust the build you downloaded from your own repository.
