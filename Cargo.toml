@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/rageflow-core", "crates/rageflow-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "0.9"
+regex = "1"
+clap = { version = "4", features = ["derive"] }
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_System_SystemInformation",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Performance",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+rageflow-core = { path = "crates/rageflow-core" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

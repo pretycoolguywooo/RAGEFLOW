@@ -16,3 +16,6 @@ dist/
 *.local.md
 .vscode/
 .idea/
+
+# Synthetic test logs are part of the tests
+!crates/rageflow-core/tests/fixtures/*.log

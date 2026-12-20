@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [development, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Windows (build, test, package)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --locked --release -p rageflow-cli
+      - name: Hardware check on the runner (informational)
+        run: target/release/rageflow.exe hwinfo
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rageflow.exe dist/
+          Copy-Item README.md, docs/USAGE.md dist/
+          Get-FileHash -Algorithm SHA256 dist/rageflow.exe | ForEach-Object { "$($_.Hash.ToLower())  rageflow.exe" } | Set-Content dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rageflow-windows-x64
+          path: dist/
+          retention-days: 30
+
+  linux:
+    name: Linux (test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - name: Fixtures are up to date
+        run: |
+          python3 -I scripts/make_fixtures.py crates/rageflow-core/tests/fixtures
+          git diff --exit-code -- crates/rageflow-core/tests/fixtures
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
