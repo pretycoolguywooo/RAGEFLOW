@@ -1,6 +1,6 @@
 # RAGEFLOW Progress
 
-**Last updated:** 2026-12-20 19:10 UTC
+**Last updated:** 2026-12-20 19:05 UTC
 
 ## Current phase
 
@@ -45,7 +45,7 @@ R1: Measurement Foundation. Implemented, waiting for the first run on the RTX 30
   - frame, interval, hitch and memory lines;
   - build version, frame generation, pipeline (shader compilation) and memory-pressure markers;
   - CPU preparation vs GPU wait, with a GPU/CPU/mixed call.
-- **Tests (65):**
+- **Tests (66):**
   - unit tests per module;
   - synthetic VODKA logs and PresentMon captures (`scripts/make_fixtures.py`);
   - malformed, empty and non-UTF-8 logs, and wrong CSVs;
@@ -69,14 +69,21 @@ Waiting for the first real run on the RTX 3060 PC.
 
 ## Tests executed
 
-- Linux (cloud container): `cargo test` (65 passed), `cargo clippy --all-targets` (clean), `cargo fmt --check`.
-- Windows: `cargo clippy --all-targets --target x86_64-pc-windows-gnu` (clean, compile check only).
-- Windows MSVC build and tests run on GitHub Actions. The result is reported in the task thread after the push.
-- **Not tested:** a real VODKA run, real PresentMon output, real PDH and DXGI values on the RTX 3060. No hardware or game is available in the build environment.
+- **Linux** (cloud container and GitHub Actions): `cargo test` (66 passed), `cargo clippy --all-targets -D warnings` (clean), `cargo fmt --check`, fixtures regenerate byte for byte.
+- **Windows** (GitHub Actions, `windows-latest`, MSVC): fmt, clippy `-D warnings`, `cargo test` (66 passed), release build, packaged artifact `rageflow-windows-x64`.
+  - On that runner, `rageflow hwinfo` read the real OS, CPU, cores, L3, RAM, the DXGI adapters with their budget and driver, and reported HAGS as unavailable (not set).
+  - The fake-VODKA run test sampled real PDH counters (CPU, RAM, GPU engines, disk) and process counters.
+  - The first two CI runs failed on Windows-only issues, both now fixed: a path-prefix check in the profile copier, and float round-trip and negative zero in the report.
+- **Not tested:**
+  - a real VODKA run;
+  - real PresentMon output;
+  - DXGI and PDH values on the RTX 3060 itself.
+
+  The build environment has no GPU or game, and the runner's GPU is Microsoft's software adapter.
 
 ## Build status
 
-Linux: builds and passes. Windows: see the latest Actions run on `development`.
+Linux and Windows builds pass on GitHub Actions for `development`.
 
 ## Latest commit
 

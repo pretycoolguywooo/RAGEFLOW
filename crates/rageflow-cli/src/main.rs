@@ -122,7 +122,13 @@ fn print_hw(h: &HardwareInfo) {
     match &h.gpus {
         Measured::Value(gpus) => {
             for g in gpus {
-                println!("GPU       {}{}", g.name, if g.software { " (software)" } else { "" });
+                let primary = h.primary_gpu().is_some_and(|p| std::ptr::eq(p, g));
+                println!(
+                    "GPU       {}{}{}",
+                    g.name,
+                    if g.software { " (software)" } else { "" },
+                    if primary { "  <- used for checks" } else { "" }
+                );
                 println!(
                     "          {} MiB dedicated VRAM, budget {} MiB, in use {} MiB",
                     g.dedicated_vram_mib,

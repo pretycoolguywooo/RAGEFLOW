@@ -63,11 +63,20 @@ pub struct HardwareInfo {
 }
 
 impl HardwareInfo {
-    /// The first hardware (non-software) adapter, which is what VODKA uses by default.
+    /// The real GPU: the hardware adapter with the most dedicated VRAM,
+    /// skipping Microsoft's Basic Render/Display adapters (vendor 0x1414),
+    /// which some systems list without the software flag.
     pub fn primary_gpu(&self) -> Option<&GpuInfo> {
-        self.gpus.value()?.iter().find(|g| !g.software)
+        let gpus = self.gpus.value()?;
+        gpus.iter()
+            .filter(|g| !g.software && g.vendor_id != MICROSOFT_VENDOR)
+            .max_by_key(|g| g.dedicated_vram_mib)
+            .or_else(|| gpus.iter().find(|g| !g.software))
     }
 }
+
+/// PCI vendor ID of Microsoft's own display adapters.
+pub const MICROSOFT_VENDOR: u32 = 0x1414;
 
 /// The hardware the RAGEFLOW targets are written for.
 #[derive(Debug, Clone)]
@@ -628,6 +637,15 @@ mod tests {
             31_900,
         );
         assert!(check_target(&ok, &RTX3060_7800X3D).is_empty());
+        let mut with_basic = ok.clone();
+        if let Measured::Value(g) = &mut with_basic.gpus {
+            let mut basic = g[0].clone();
+            basic.name = "Microsoft Basic Render Driver".into();
+            basic.vendor_id = MICROSOFT_VENDOR;
+            basic.dedicated_vram_mib = 0;
+            g.insert(0, basic);
+        }
+        assert_eq!(with_basic.primary_gpu().unwrap().name, "NVIDIA GeForce RTX 3060");
         let other = hw("AMD Ryzen 5 7600", "NVIDIA GeForce RTX 3070", 8_000, 7_400, 16_000);
         let notes = check_target(&other, &RTX3060_7800X3D);
         assert_eq!(notes.len(), 5, "{notes:?}");
