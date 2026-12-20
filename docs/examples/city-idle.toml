@@ -1,0 +1,16 @@
+# Example scenario: stand still in the city after loading a save by hand.
+# Copy it, then change name, label and paths for your PC.
+name = "city-idle"
+label = "A"
+console = "series-s"
+
+# Long enough to load your save by hand from the menu, then let go of the controls.
+warmup_s = 120
+measure_s = 120
+repeats = 3
+
+# presentmon = 'C:\Tools\PresentMon\PresentMon.exe'
+
+[env]
+
+[settings]

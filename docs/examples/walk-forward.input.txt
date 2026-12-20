@@ -1,0 +1,5 @@
+# VODKA LARP_INPUT_SCRIPT example (format: crates/larp-hle/src/modules/gameinput/script.rs).
+# Times are seconds since vodka.exe started. Adjust them to your own loading times.
+# Walk forward for 20 seconds, starting 150 s after launch, then stop.
+150s stick l 0 1
+170s stick l 0 0
