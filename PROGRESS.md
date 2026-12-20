@@ -12,7 +12,7 @@ Phase 1: research and audit. Complete, waiting for approval of Milestone 1.
 - Read the `awesome-gta6-reverse-engineering` index for performance-relevant projects.
 - Read public VODKA issues from RTX 3060 12 GB users (#378, #860) and the CPU optimization RFC (#4692).
 - Wrote ARCHITECTURE.md, RESEARCH.md, BOTTLENECKS.md and OPTIMIZATION_ROADMAP.md.
-- Created the repository with `main` and `development` branches.
+- Created the private repository `pretycoolguywooo/RAGEFLOW` with `main` and `development` branches, and pushed both.
 
 ## Current task
 
@@ -32,7 +32,7 @@ No code to build yet.
 
 ## Latest commit
 
-See `git log` on `development`.
+`4627ddd` on `development` (Phase 1 documents), pushed to `pretycoolguywooo/RAGEFLOW` (private). `main` is at `3b54f6e`.
 
 ## Remaining problems
 
