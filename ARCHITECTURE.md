@@ -230,3 +230,24 @@ These hold for both repositories:
 - No process injection, no reading another process's memory, no game keys, decryption or DRM work.
 - No network calls, except an optional, user-started update check.
 - **Legal context:** Take-Two has filed DMCA notices against many projects in this space (see RESEARCH.md §6). Both repositories stay private, ship no game code or assets, and the fork keeps VODKA's GPL-3.0-or-later terms with source available to anyone who receives a binary.
+
+### B.6 Implementation status (R1, 2026-12-20)
+
+RAGEFLOW Core works today against **stock VODKA**. There is no fork telemetry yet, because VODKA-RAGEFLOW does not exist.
+
+| Module (`crates/rageflow-core/src`) | What it does | Data source |
+| --- | --- | --- |
+| `hwinfo` | CPU model, cores, L3; GPU name, IDs, dedicated VRAM, DXGI budget and use, driver (Windows and NVIDIA numbering); RAM; Windows version and build; HAGS; check against the target PC | CPUID, DXGI, `GetLogicalProcessorInformationEx`, `GlobalMemoryStatusEx`, registry |
+| `install` | Finds `vodka.exe`, its runtimes, `shader-replace`, launcher config, game folder, title exe, data and cache folders. Read-only | `RAGEFLOW_VODKA`, `HKCU\Software\VODKA`, `%LOCALAPPDATA%\VODKA`, `launcher-config.json` |
+| `profile` | Isolated data folder: copies `settings.ini`, `bindings.ini` and `saves`, applies overrides to the copy only | player's data folder (read) |
+| `runner` | Spawns `vodka.exe run <title> --execute --console <c>` with the launcher's runtime paths and the isolated `LARP_DATA_DIR`. Clears inherited `LARP_*`, forces frame generation off, reads output live, warms up, measures, closes VODKA | child process |
+| `ingest::vodka_log` | Frame, interval, hitch and memory lines; build version, frame-generation, `pipelines:`, memory-pressure and warning markers | VODKA log (stdout, stderr, `LARP_LOG_FILE`) |
+| `ingest::presentmon` | PresentMon 1.x and 2.x CSV: per-present times, generated-frame and dropped flags, dominant swap chain | PresentMon (user-installed) |
+| `sysmon` | CPU (total and process), RAM, process memory, GPU 3D % (process and total), VRAM (process and adapter), disk read rate and latency, process reads | PDH counters, process APIs |
+| `stats`, `report`, `compare` | Avg fps, p50/p95/p99/p99.9, 1% and 0.1% lows, hitches per minute at 50 and 100 ms; CPU-prep vs GPU-wait call; scoring gates; A/B comparison with spread and separation | the above |
+| `export` | `run.json`, `frames.csv`, `timeline.csv`, `intervals.csv`, `hitches.csv`, `system.csv`, `compare.json`, `compare.csv` | — |
+
+**Not done in R1:**
+- the GUI (R3);
+- the named-pipe IPC (it arrives with the GUI);
+- the fork telemetry ring (F1).

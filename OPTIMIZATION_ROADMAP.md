@@ -29,7 +29,7 @@ Track F measures every change with track R, so R comes first.
 
 ## R1: Measurement foundation (non-invasive)
 
-Approved 2026-12-20 and started, then paused for the Phase 1 update. Draft parsers and statistics exist locally and are not yet committed.
+**Status:** implemented 2026-12-20 (see ARCHITECTURE.md B.6 and docs/USAGE.md). Tested on synthetic logs on Linux and on GitHub's Windows runners. Not yet run against VODKA on the RTX 3060; that is the exit check.
 
 - `rageflow hwinfo`: real CPU, GPU, VRAM, budget, driver, RAM, Windows build, HAGS, ReBAR.
 - `rageflow run`:

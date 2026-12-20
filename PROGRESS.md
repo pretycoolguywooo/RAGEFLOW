@@ -1,58 +1,95 @@
 # RAGEFLOW Progress
 
-**Last updated:** 2026-12-20 18:45 UTC
+**Last updated:** 2026-12-20 19:10 UTC
 
 ## Current phase
 
-Phase 1: research. This round adds the two-repository design, as the user asked on 2026-12-20.
+R1: Measurement Foundation. Implemented, waiting for the first run on the RTX 3060 PC.
 
 ## Completed
 
-- **Audit:** cloned and read VODKA v0.8.1 (`skuza-oss/vodka` at `da4549a`) and the `awesome-gta6-reverse-engineering` index.
-- **Documents:** wrote ARCHITECTURE.md, RESEARCH.md, BOTTLENECKS.md and OPTIMIZATION_ROADMAP.md.
-- **Repository:** created the private `pretycoolguywooo/RAGEFLOW` with `main` and `development`.
-- **New this round:**
-  - Researched which VODKA subsystems a runtime fork can improve on an RTX 3060: GPU zones, layer overhead, shader translation, RT, queues, cache identity, replay tools, telemetry hook points and open upstream PRs. Wrote RUNTIME_OPPORTUNITIES.md.
-  - Rewrote ARCHITECTURE.md Part B for two repositories (RAGEFLOW and VODKA-RAGEFLOW) and the interface contract between them.
-  - Rewrote OPTIMIZATION_ROADMAP.md with track R (RAGEFLOW) and track F (fork).
-  - Corrected ARCHITECTURE.md A.6: `LARP_EVIDENCE_TELEMETRY` needs a release package inventory and stops `vodka.exe` from starting if the check fails, so it is not a general telemetry channel.
+**Phase 1 (research):**
+- ARCHITECTURE.md, RESEARCH.md, BOTTLENECKS.md, RUNTIME_OPPORTUNITIES.md and OPTIMIZATION_ROADMAP.md.
+- Two-repository design.
+
+**R1 (RAGEFLOW Core and the `rageflow` command):**
+- **Hardware detection:**
+  - CPU model, cores, threads and L3;
+  - GPU name, IDs, dedicated VRAM, DXGI budget and current use;
+  - driver version, in Windows and NVIDIA numbering;
+  - RAM total and available;
+  - Windows name, version and build;
+  - hardware GPU scheduling;
+  - check against the RTX 3060 / 7800X3D / 32 GB target.
+- **VODKA integration:**
+  - finds the install through the environment, registry and default folder, or takes a chosen `vodka.exe`;
+  - reads the launcher's game, data and cache folders;
+  - launches `vodka.exe` as a separate process with an isolated data folder;
+  - clears inherited `LARP_*` variables;
+  - sets the launcher's runtime paths;
+  - forces frame generation off;
+  - closes VODKA after measuring.
+  - The player's installation, settings and saves are never written.
+- **Monitoring:**
+  - native frame times from PresentMon;
+  - VODKA's FPS, CPU preparation and GPU wait lines;
+  - CPU (total and process), RAM, process memory, GPU 3D (process and total), VRAM (process and adapter), disk read rate and latency, process reads.
+  - Anything unreadable is "unavailable", with the reason.
+- **Benchmarking:**
+  - run folders with JSON and CSV;
+  - avg FPS, p50/p95/p99/p99.9, 1% and 0.1% lows (formula in `stats.rs`), hitches per minute at 50 and 100 ms;
+  - repeat runs;
+  - comparison of labelled groups, with spread and separation;
+  - scoring gates for frame generation, cold cache, early exit, short coverage and missing data.
+- **VODKA log parser:**
+  - frame, interval, hitch and memory lines;
+  - build version, frame generation, pipeline (shader compilation) and memory-pressure markers;
+  - CPU preparation vs GPU wait, with a GPU/CPU/mixed call.
+- **Tests (65):**
+  - unit tests per module;
+  - synthetic VODKA logs and PresentMon captures (`scripts/make_fixtures.py`);
+  - malformed, empty and non-UTF-8 logs, and wrong CSVs;
+  - missing VODKA installation and missing PresentMon;
+  - a fake `vodka.exe` that runs, crashes or is missing;
+  - statistics against hand-computed values;
+  - the CLI end to end.
+- **CI:** GitHub Actions on Windows (fmt, clippy, tests, release build, artifact) and Linux (fixtures, fmt, clippy, tests).
 
 ## Current task
 
-Waiting for the user's decision on the next step.
+Waiting for the first real run on the RTX 3060 PC.
 
-## Milestone R1 (benchmark harness)
+## Files changed in R1
 
-Approved and started on 2026-12-20, then paused for this research round. Draft code is kept outside the repository and not committed, because it is not yet compiled or tested:
-- VODKA log parser
-- PresentMon CSV reader
-- frame statistics
-- isolated profile copier
-- run report and comparison
-
-## Files changed this round
-
-README.md, ARCHITECTURE.md, OPTIMIZATION_ROADMAP.md, RUNTIME_OPPORTUNITIES.md (new), PROGRESS.md.
+- `Cargo.toml`, `Cargo.lock`, `rustfmt.toml`, `.gitattributes`
+- `crates/rageflow-core/**`, `crates/rageflow-cli/**`
+- `scripts/make_fixtures.py`, `.github/workflows/ci.yml`
+- `docs/USAGE.md`, `docs/examples/*`
+- README.md, ARCHITECTURE.md (B.6), OPTIMIZATION_ROADMAP.md, PROGRESS.md
 
 ## Tests executed
 
-None. This round is documents only. No VODKA code was built or run, and no benchmark was run: the work environment has no Windows PC, GPU or game copy.
+- Linux (cloud container): `cargo test` (65 passed), `cargo clippy --all-targets` (clean), `cargo fmt --check`.
+- Windows: `cargo clippy --all-targets --target x86_64-pc-windows-gnu` (clean, compile check only).
+- Windows MSVC build and tests run on GitHub Actions. The result is reported in the task thread after the push.
+- **Not tested:** a real VODKA run, real PresentMon output, real PDH and DXGI values on the RTX 3060. No hardware or game is available in the build environment.
 
 ## Build status
 
-No committed code yet.
+Linux: builds and passes. Windows: see the latest Actions run on `development`.
 
 ## Latest commit
 
-See `git log origin/development`. The commit hash is reported in the task thread after each push.
+See `git log origin/development`. Hashes are reported in the task thread after each push.
 
 ## Remaining problems
 
-- Target hardware is unverified.
-- Every 3060 GPU-cost figure is a third-party report (VODKA #378, #860).
-- The 35 native fps target in the dense city likely needs setting trade-offs as well as runtime work (RUNTIME_OPPORTUNITIES.md §1).
-- VODKA-RAGEFLOW is not created yet. It needs the user's approval, and it must be a private copy, not a GitHub fork.
+- **PresentMon alignment:** the window is anchored at the first present, and VODKA's log at the first frame line. The two anchors can differ by about a second, which is fine for A/B runs of the same scenario. Exact alignment needs the F1 telemetry ring.
+- **PresentMon flags:** RAGEFLOW passes PresentMon 2.x command-line flags. Older versions need `presentmon_args`.
+- **Closing VODKA:** RAGEFLOW asks VODKA's windows to close, and ends the process after `stop_grace_s` if they don't. A forced end during shader-cache writes could lose those writes.
+- **Repeatability:** loading into the world is manual or needs an input script. Repeatability depends on the route.
+- **Launcher settings:** settings the launcher passes only as environment variables (not in `settings.ini`) are not reproduced, except the runtime paths, game, data and cache folders. Add them under `[env]` if needed.
 
 ## Next planned task
 
-On approval, finish R1 (hardware check, runner, tests, CI). Then run R2's zero-code experiments on the user's PC, starting with `taa = 0` under DLSS.
+Collect real RTX 3060 baselines: `rageflow hwinfo`, `detect`, then three-repeat runs on two routes (docs/USAGE.md). Then R2's `taa = 0` experiment.
