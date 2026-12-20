@@ -1,45 +1,58 @@
 # RAGEFLOW Progress
 
-**Last updated:** 2026-12-20 16:20 UTC
+**Last updated:** 2026-12-20 18:45 UTC
 
 ## Current phase
 
-Phase 1: research and audit. Complete, waiting for approval of Milestone 1.
+Phase 1: research. This round adds the two-repository design, as the user asked on 2026-12-20.
 
 ## Completed
 
-- Cloned and read VODKA v0.8.1 (`skuza-oss/vodka` at `da4549a`): AGENTS.md, CLAUDE.md, the Cargo workspace, launcher, caches, DirectStorage HLE, texture streaming, VRAM budget, descriptors, submission, pipeline compilation, CPU placement, telemetry, network behaviour and build/test setup.
-- Read the `awesome-gta6-reverse-engineering` index for performance-relevant projects.
-- Read public VODKA issues from RTX 3060 12 GB users (#378, #860) and the CPU optimization RFC (#4692).
-- Wrote ARCHITECTURE.md, RESEARCH.md, BOTTLENECKS.md and OPTIMIZATION_ROADMAP.md.
-- Created the private repository `pretycoolguywooo/RAGEFLOW` with `main` and `development` branches, and pushed both.
+- **Audit:** cloned and read VODKA v0.8.1 (`skuza-oss/vodka` at `da4549a`) and the `awesome-gta6-reverse-engineering` index.
+- **Documents:** wrote ARCHITECTURE.md, RESEARCH.md, BOTTLENECKS.md and OPTIMIZATION_ROADMAP.md.
+- **Repository:** created the private `pretycoolguywooo/RAGEFLOW` with `main` and `development`.
+- **New this round:**
+  - Researched which VODKA subsystems a runtime fork can improve on an RTX 3060: GPU zones, layer overhead, shader translation, RT, queues, cache identity, replay tools, telemetry hook points and open upstream PRs. Wrote RUNTIME_OPPORTUNITIES.md.
+  - Rewrote ARCHITECTURE.md Part B for two repositories (RAGEFLOW and VODKA-RAGEFLOW) and the interface contract between them.
+  - Rewrote OPTIMIZATION_ROADMAP.md with track R (RAGEFLOW) and track F (fork).
+  - Corrected ARCHITECTURE.md A.6: `LARP_EVIDENCE_TELEMETRY` needs a release package inventory and stops `vodka.exe` from starting if the check fails, so it is not a general telemetry channel.
 
 ## Current task
 
-None. Waiting for the user's decision on Milestone 1 (the non-invasive measurement foundation).
+Waiting for the user's decision on the next step.
 
-## Files changed
+## Milestone R1 (benchmark harness)
 
-README.md, .gitignore, CONTRIBUTING.md, ARCHITECTURE.md, RESEARCH.md, BOTTLENECKS.md, OPTIMIZATION_ROADMAP.md, PROGRESS.md.
+Approved and started on 2026-12-20, then paused for this research round. Draft code is kept outside the repository and not committed, because it is not yet compiled or tested:
+- VODKA log parser
+- PresentMon CSV reader
+- frame statistics
+- isolated profile copier
+- run report and comparison
+
+## Files changed this round
+
+README.md, ARCHITECTURE.md, OPTIMIZATION_ROADMAP.md, RUNTIME_OPPORTUNITIES.md (new), PROGRESS.md.
 
 ## Tests executed
 
-None. This phase is documents only. No VODKA code was built or run, and no benchmark was run: the work environment has no Windows PC, GPU or game copy.
+None. This round is documents only. No VODKA code was built or run, and no benchmark was run: the work environment has no Windows PC, GPU or game copy.
 
 ## Build status
 
-No code to build yet.
+No committed code yet.
 
 ## Latest commit
 
-`4627ddd` on `development` (Phase 1 documents), pushed to `pretycoolguywooo/RAGEFLOW` (private). `main` is at `3b54f6e`.
+See `git log origin/development`. The commit hash is reported in the task thread after each push.
 
 ## Remaining problems
 
-- Target hardware is unverified. Milestone 1's `hwinfo` reads it on the PC.
-- VODKA's own logs give 5-second frame-time summaries, not per-frame samples. Exact 0.1% lows need PresentMon or a small VODKA change.
-- The 35 native fps target in the dense city looks unlikely from layer changes alone at the README's settings (RESEARCH.md §2). Prologue and interiors look more reachable.
+- Target hardware is unverified.
+- Every 3060 GPU-cost figure is a third-party report (VODKA #378, #860).
+- The 35 native fps target in the dense city likely needs setting trade-offs as well as runtime work (RUNTIME_OPPORTUNITIES.md §1).
+- VODKA-RAGEFLOW is not created yet. It needs the user's approval, and it must be a private copy, not a GitHub fork.
 
 ## Next planned task
 
-Milestone 1, on approval: `rageflow hwinfo`, `rageflow run` with an isolated profile, telemetry ingest, statistics and CSV/JSON export, tested against synthetic log fixtures.
+On approval, finish R1 (hardware check, runner, tests, CI). Then run R2's zero-code experiments on the user's PC, starting with `taa = 0` under DLSS.

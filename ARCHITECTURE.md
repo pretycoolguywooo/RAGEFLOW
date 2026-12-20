@@ -101,6 +101,7 @@ These matter because RAGEFLOW must not duplicate them. All of them are **[CONFIR
 - **Every 5 s, present-interval percentiles:** shortest, median, p95, p99, longest, frame-to-frame change and total interval. **These are window summaries, not per-frame samples.**
 - **Hitch line** for any frame interval at or above `LARP_HITCH_MS`. The code default is **65 ms**; the README says 100. It breaks the frame down into present, dlssfg, prep, pre_prep, gpu_wait, thin_wait, reflex, frame_wait, heapfeed, pso_wait, residency, copies and copyback.
 - **`LARP_EVIDENCE_TELEMETRY=1`:** JSON lines `VODKA_EVIDENCE {...}` on stdout. Events are `effective`, `startup`, `render phases`, a `sample` about once a second, and `end`. Samples carry pipeline-backlog counters, present and frame counts, draws, RayTracing/Bind pool use, `card_refused`, `pressure` and `disk_loaded`. **No per-frame times.**
+  - **This is a release-verification channel, not a general one.** It also needs `LARP_EVIDENCE_INVENTORY` to point at a package inventory that matches the installed release, and a failed check stops `vodka.exe` from starting (`apps/larp/src/evidence.rs:119-149`, `evidence/inventory.rs:253-268`; `run.rs:275` uses `?`). RAGEFLOW must not turn it on by default against stock VODKA.
 - **`LARP_CARD_TIMES=1`:** GPU timestamp zones per kind of work, printed with the frame line.
 - **`LARP_MEM_LOG=1`:** a card-memory line every 10 s with budget, target, use and usage by class.
 - **F9 overlay:** fps, frame time, 1%/0.1% lows (mean of the slowest 1%/0.1% over the last 60 s), GPU busy %, CPU %, RAM/VRAM and pipeline backlog.
@@ -120,49 +121,112 @@ These matter because RAGEFLOW must not duplicate them. All of them are **[CONFIR
 
 ---
 
-## Part B: RAGEFLOW (proposed)
+
+## Part B: RAGEFLOW and VODKA-RAGEFLOW (proposed)
+
+The project is two separate repositories with one contract between them.
+
+| | **RAGEFLOW** | **VODKA-RAGEFLOW** |
+| --- | --- | --- |
+| What | Rust Core and Tauri 2 GUI | A fork of VODKA's runtime source |
+| Job | Launch, monitor, benchmark, configure, manage optimization profiles | Implement measurable runtime optimizations, and the telemetry interface RAGEFLOW reads |
+| Repository | `pretycoolguywooo/RAGEFLOW` (private) | `pretycoolguywooo/VODKA-RAGEFLOW` (private; to be created on approval) |
+| Licence | the user's choice (GPL-3.0-or-later suggested) | GPL-3.0-or-later, as VODKA |
+| Contains | RAGEFLOW's own code only. No VODKA source, no vendor runtimes, no game files | VODKA's source plus RAGEFLOW patches. No vendor runtimes, no game files |
+| Builds | `rageflow.exe`, the GUI | `vodka.exe` (drop-in replacement) |
 
 ### B.1 Design principles
 
-1. **Beside VODKA, not inside it.**
-   - RAGEFLOW launches and observes a VODKA build. It does not patch the user's installation.
-   - It changes runtime behaviour only through switches VODKA already exposes (`LARP_*` environment variables on the child process, and a copied `settings.ini` for benchmark runs).
-2. **No second asset cache.** VODKA already caches translations, PSOs, decoded DirectStorage data, mips and inflate output. RAGEFLOW's "memory engine" *observes, budgets and tunes* those caches through their existing knobs. It does not build a competing store.
-3. **A fork only where measured.** A RAGEFLOW fork of VODKA (branch `rageflow/*`) is opened only for a change that has a benchmark plan and cannot be done through existing switches. Each such change is one isolated flag, off by default.
-4. **Native frames only.** Any run with frame generation on is tagged and never compared against native runs.
+1. **Measured changes only.** Each runtime change lives in VODKA-RAGEFLOW as one isolated patch, behind a switch, off by default until RAGEFLOW benchmarks and visual checks justify turning it on.
+2. **Talk through interfaces, not shared code.**
+   - RAGEFLOW talks to the runtime through configuration it already supports (`settings.ini`, `LARP_*` variables) and a versioned telemetry channel.
+   - RAGEFLOW never links VODKA code, and the fork never depends on RAGEFLOW.
+3. **Works with stock VODKA too.**
+   - Against an unmodified `vodka.exe`, RAGEFLOW falls back to log parsing and PresentMon.
+   - Against VODKA-RAGEFLOW, it uses the fork's telemetry.
+4. **No second asset cache.** VODKA already caches translations, PSOs, decoded DirectStorage data, mips and inflate output. Memory work tunes those, in the fork if needed.
+5. **Native frames only.** Frame-generation runs are tagged and never compared with native ones.
+6. **Keep the player's cache.** Fork changes stay out of `larp-shader` and `shader_cache.rs` unless the gain justifies a translation rebuild, and the cache impact is stated up front. New switches that don't change pipeline descriptions are registered as runtime-only so they don't re-key the warm manifest.
 
 ### B.2 Components
 
 ```
-┌───────────────────────────── RAGEFLOW GUI (Tauri 2) ─────────────────────────────┐
-│ Dashboard · Memory · Streaming · Optimization profiles · Benchmark compare/export │
-└───────────────▲──────────────────────────────────────────────────────────────────┘
-                │ local IPC (named pipe, JSON) – read-only stats + run control
-┌───────────────┴──────────────── RAGEFLOW CORE (Rust) ────────────────────────────┐
-│ hwinfo     – verify CPU/GPU/VRAM/RAM/driver via Windows (DXGI, WMI, CPUID)       │
-│ launcher   – spawn vodka.exe with an isolated profile + env overrides            │
-│ ingest     – parse stdout: VODKA_EVIDENCE JSON, frame line, interval line, hitch │
-│ presents   – per-frame present times (PresentMon ETW, external, optional)        │
-│ sysmon     – CPU %, RAM, commit, disk read bytes/latency, GPU % and VRAM (PDH)   │
-│ bench      – scenario runner, warm-up, repeats, A/B ordering, statistics         │
-│ store      – run database: JSON + CSV export, raw captures kept out of Git       │
-│ profiles   – named sets of LARP_* switches, backup/restore of settings.ini       │
-└────────────────────────────────────────────────────────────────────────────────────┘
-                │ spawns, never modifies
-┌───────────────┴───────────────┐
-│ vodka.exe (user's own build)  │
-└───────────────────────────────┘
+┌──────────────────────── RAGEFLOW GUI (Tauri 2) ────────────────────────┐
+│ Dashboard · Memory · Streaming · Optimization · Benchmark compare/export│
+└───────────────▲─────────────────────────────────────────────────────────┘
+                │ local IPC (JSON over a named pipe)
+┌───────────────┴──────────────── RAGEFLOW CORE (Rust) ─────────────────────┐
+│ hwinfo    verify CPU / GPU / VRAM / RAM / driver / OS                      │
+│ profiles  isolated data folder, settings.ini copy + overrides, backups     │
+│ launcher  spawn vodka.exe (stock or fork) with env overrides               │
+│ ingest    A) fork telemetry ring   B) VODKA log lines   C) PresentMon CSV  │
+│ sysmon    CPU, RAM, commit, disk, GPU engine, VRAM (Windows counters)      │
+│ bench     warm-up, repeats, ABAB order, gates, statistics                  │
+│ store     run.json / frames.csv / compare.json, captures kept out of Git   │
+└───────────────┬───────────────────────────────────────────────────────────┘
+                │ spawns (never modifies the install)
+┌───────────────┴───────────────────────────────────────────────────────────┐
+│ vodka.exe – stock VODKA   or   VODKA-RAGEFLOW build                        │
+│   VODKA-RAGEFLOW adds:  rageflow telemetry writer (Meter::frame hook)      │
+│                         `vodka.exe rageflow-info` capability report        │
+│                         LARP_RF_* switches for each measured optimization  │
+└───────────────────────────────────────────────────────────────────────────┘
 ```
 
-### B.3 Language and stack
+### B.3 The interface contract (RAGEFLOW ↔ VODKA-RAGEFLOW)
 
-**Rust for Core**, to match VODKA's toolchain and allow sharing parsers. **Tauri 2 for the GUI**, which is VODKA's launcher stack, so the user already has WebView2.
+This section is a proposal. Nothing here is implemented in the fork yet.
 
-**[HYPOTHESIS]** A separate GUI process costs about 50–150 MB RAM and a little CPU. RAGEFLOW measures its own overhead, and the GUI can stay closed during scored runs, with Core running headless.
+**1. Capability report.** `vodka.exe rageflow-info` prints one JSON object and exits:
+- `fork_version`, `upstream_base` (VODKA tag and commit)
+- `telemetry_version`
+- the `LARP_RF_*` switches the build understands, with defaults and cache impact
 
-### B.4 Safety boundaries
+RAGEFLOW refuses fork-only features when the command is missing, so it treats the binary as stock VODKA.
 
-- RAGEFLOW never writes inside the game folder, the VODKA install folder, saves, or VODKA's live cache.
-- Benchmark runs use a copied `settings.ini` in a RAGEFLOW work folder, passed through `LARP_DATA_DIR`. Every changed file gets a timestamped backup and a one-click restore.
-- RAGEFLOW never injects into processes, reads another process's memory, or handles game keys or decryption.
-- It makes no network calls, except an optional, user-triggered update check for RAGEFLOW itself.
+**2. Configuration**, both set only on the child process or in RAGEFLOW's copied profile:
+- Existing VODKA `settings.ini` keys and `LARP_*` variables.
+- New fork switches named `LARP_RF_<NAME>`:
+  - Each one that does not change pipeline descriptions is added to `RUNTIME_ONLY` in `crates/larp-gpu/src/pipeline/manifest.rs`, so it does not re-key the warm manifest.
+  - Each one that does change descriptions says so in `rageflow-info`.
+
+**3. Telemetry.** With `LARP_RF_TELEMETRY=1`, the fork writes to a named shared-memory ring, `Local\VODKA-RAGEFLOW-<pid>`:
+- Header: magic, version, record size, ring length, write index.
+- **Per-frame record**, written once per present in `Meter::frame` (`crates/larp-gpu/src/host.rs`, after `self.intervals.push(dt_us)`), where VODKA already has every value:
+  - QPC timestamp and interval (µs)
+  - CPU prep, GPU wait, present, PSO wait and residency wait (µs), from the per-present `HITCH_US` slots
+  - copies (µs, bytes)
+  - draws, pipelines being made
+  - flags: frame generation active, generated frame
+- **Once-a-second block:** VRAM used and budget (DXGI, sampled off the frame path), the card-memory classes, pipeline backlog, and cache hit counters VODKA already keeps.
+- Writer cost: one fixed-size store into the ring per frame. No locks, no syscalls, no allocation. If no reader is attached, the frame path is unchanged.
+- The channel is read-only from RAGEFLOW's side. No live control of the runtime in the first version.
+
+**4. Logs stay as they are.** RAGEFLOW keeps parsing VODKA's frame, interval and hitch lines as a cross-check against the ring.
+
+### B.4 Fork workflow (VODKA-RAGEFLOW)
+
+- **Created as a private copy, not a GitHub fork.** A GitHub fork of a public repository cannot be made private.
+- **Branches:**
+  - `upstream` mirrors VODKA release tags.
+  - `development` is the patch stack, rebased onto each new upstream release.
+  - `rageflow/<change>` holds one change each.
+- **Every patch has:**
+  - one switch;
+  - stated cache impact;
+  - unit tests in VODKA's own test layout;
+  - a RAGEFLOW benchmark plan (route, metric, repeats);
+  - separate visual checks (VODKA's `docs/development/performance.md` protocol).
+- **Gates:** VODKA's `scripts/check.ps1` passes, regression lookups for changed files pass (`scripts/regressions.mjs`), and nothing touches `larp-shader` or `shader_cache.rs` without an explicit cache-impact note.
+- **Upstream:** changes that help everyone go back to `skuza-oss/vodka` through its PR template, with evidence and AI disclosure, when the user agrees.
+
+### B.5 Safety boundaries
+
+These hold for both repositories:
+- RAGEFLOW never writes inside the game folder, the user's VODKA install, saves or settings.
+  - Benchmark runs use a copied `settings.ini` and save fixture through `LARP_DATA_DIR`.
+  - VODKA itself still uses its normal shader cache during a run, as in normal play, so runs are warm.
+- A VODKA-RAGEFLOW build is installed side by side, in its own folder, never over the user's VODKA.
+- No process injection, no reading another process's memory, no game keys, decryption or DRM work.
+- No network calls, except an optional, user-started update check.
+- **Legal context:** Take-Two has filed DMCA notices against many projects in this space (see RESEARCH.md §6). Both repositories stay private, ship no game code or assets, and the fork keeps VODKA's GPL-3.0-or-later terms with source available to anyone who receives a binary.
