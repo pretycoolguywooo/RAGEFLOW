@@ -1,6 +1,6 @@
 //! `rageflow`: the RAGEFLOW Core command line.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use rageflow_core::export::{RunData, find_runs, read_run, write_compare, write_run};
 use rageflow_core::hwinfo::{self, AdapterKind, HardwareInfo};
@@ -11,7 +11,7 @@ use rageflow_core::runner::{self, Collected, Meta};
 use rageflow_core::scenario::Scenario;
 use rageflow_core::sysmon::SystemLog;
 use rageflow_core::{Measured, compare, time};
-use rageflow_core::{install, profile, runtime};
+use rageflow_core::{install, profile, runtime, session};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -144,6 +144,13 @@ enum RuntimeCmd {
     },
     /// Go back to the build an update replaced.
     Rollback { name: String },
+    /// Select the runtime the RAGEFLOW app starts by default (`--clear` to unset).
+    Use {
+        #[arg(required_unless_present = "clear")]
+        name: Option<String>,
+        #[arg(long, conflicts_with = "name")]
+        clear: bool,
+    },
     /// Check runtime files against the hashes recorded when they were added.
     Verify {
         /// One runtime; all when left out.
@@ -250,6 +257,10 @@ fn runtime_cmd(cmd: RuntimeCmd) -> Result<()> {
                 println!("No runtimes yet. Add one with `rageflow runtime add <name> <folder>`.");
             } else {
                 reg.runtimes.iter().for_each(print_runtime);
+                match reg.active_entry() {
+                    Some(a) => println!("\nactive: {}", a.name),
+                    None => println!("\nactive: none (select one with `rageflow runtime use <name>`)"),
+                }
             }
         }
         RuntimeCmd::Inspect { path, json } => {
@@ -282,6 +293,13 @@ fn runtime_cmd(cmd: RuntimeCmd) -> Result<()> {
             let e = runtime::rollback(&home, &name)?;
             println!("Rolled back:");
             print_runtime(&e);
+        }
+        RuntimeCmd::Use { name, clear } => {
+            let reg = runtime::set_active(&home, if clear { None } else { name.as_deref() })?;
+            match reg.active_entry() {
+                Some(e) => println!("Active runtime: {}", e.name),
+                None => println!("No active runtime."),
+            }
         }
         RuntimeCmd::Verify { name, json } => {
             let reg = runtime::Registry::load(&home)?;
@@ -625,64 +643,12 @@ fn main() -> Result<()> {
             }
             sc.validate()?;
             let home = runtime::Home::from_system()?;
-            let game_exe = game.or(sc.game_exe.clone());
-            let (target, legacy_data) = if let Some(name) = &sc.runtime {
-                let reg = runtime::Registry::load(&home)?;
-                let e = reg.require(name)?;
-                let v = runtime::verify(e)?;
-                if !v.ok {
-                    bail!(
-                        "runtime {name} has changed since it was added (missing {:?}, changed {:?}, added {:?}); run `rageflow runtime verify {name}`, then update or add it again",
-                        v.missing,
-                        v.changed,
-                        v.added
-                    );
-                }
-                let game_exe = game_exe.context(
-                    "set game_exe in the scenario or pass --game: RAGEFLOW does not read other launchers' settings",
-                )?;
-                let game_dir = game_exe.parent().context("game_exe needs a folder")?.to_path_buf();
-                let cache = sc.cache_dir.clone().unwrap_or_else(|| home.cache_dir(&e.name));
-                (runner::Target::from_entry(e, game_dir, cache), None)
-            } else {
-                let inst = install::find(sc.vodka_exe.as_deref(), &install::system_env())?;
-                eprintln!(
-                    "note: {} is not a registered runtime; `rageflow runtime add` records its files and version",
-                    inst.exe.display()
-                );
-                let game_exe = game_exe
-                    .or_else(|| inst.title_exe())
-                    .context("no title executable: pass --game or set game_exe in the scenario")?;
-                let game_dir = game_exe.parent().context("game_exe needs a folder")?.to_path_buf();
-                let id = profile::fnv1a64(inst.exe.display().to_string().as_bytes());
-                let cache = sc
-                    .cache_dir
-                    .clone()
-                    .unwrap_or_else(|| home.cache_dir(&format!("unregistered-{}", &id[..12])));
-                let data = inst.data_dir.value().map(|d| d.path.clone());
-                (runner::Target::from_install(&inst, game_dir, cache), data)
-            };
-            let source = match &sc.profile {
-                Some(p) => {
-                    let d = profile::profile_data_dir(&home, p);
-                    ensure!(
-                        d.is_dir(),
-                        "no profile named {p:?}; make one with `rageflow profile import {p}`"
-                    );
-                    Some(d)
-                }
-                None => sc.source_data_dir.clone().or(legacy_data),
-            };
-            let bindings = sc.bindings.clone().or_else(|| {
-                let b = target.game_dir.join(profile::BINDINGS);
-                (sc.profile.is_none() && b.is_file()).then_some(b)
-            });
             let hw = hwinfo::detect();
-            for n in hwinfo::check_target(&hw, &hwinfo::RTX3060_7800X3D) {
+            let prepared = session::prepare(&home, sc, game, &out, &hw)?;
+            for n in &prepared.notes {
                 eprintln!("note: {n}");
             }
-            let repeats = sc.repeats;
-            let plan = runner::plan(sc, &target, source, bindings, &out, Some(serde_json::to_value(&hw)?))?;
+            let (plan, repeats) = (prepared.plan, prepared.repeats);
             for c in runner::check(&plan)? {
                 if c.level == runtime::Level::Warn {
                     eprintln!("warning: {}", c.text);

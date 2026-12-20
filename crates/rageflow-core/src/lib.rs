@@ -10,12 +10,15 @@ pub mod hwinfo;
 pub mod ingest;
 pub mod install;
 pub mod measured;
+pub mod optimize;
 pub mod profile;
 pub mod report;
 pub mod runner;
 pub mod runtime;
 pub mod scenario;
+pub mod session;
 pub mod stats;
+pub mod store;
 pub mod sysmon;
 pub mod time;
 

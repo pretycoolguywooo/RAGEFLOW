@@ -153,6 +153,38 @@ fn deltas(base: &GroupSummary, cand: &GroupSummary) -> Vec<Delta> {
         .collect()
 }
 
+/// The runtime a run used, by name: what [`compare_by_runtime`] groups by.
+pub fn runtime_key(r: &RunReport) -> String {
+    r.config
+        .runtime
+        .as_ref()
+        .map_or_else(|| "unregistered".to_owned(), |rt| rt.name.clone())
+}
+
+/// Compare runs grouped by the runtime they used (for example upstream VODKA
+/// against VODKA-RAGEFLOW) instead of by label. `baseline` names a runtime.
+/// Otherwise the same rules as [`compare`].
+pub fn compare_by_runtime(runs: &[RunReport], baseline: &str) -> Result<Comparison> {
+    let relabelled: Vec<RunReport> = runs
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.label = runtime_key(&r);
+            r
+        })
+        .collect();
+    let mut c = compare(&relabelled, baseline)?;
+    let labels: std::collections::BTreeSet<&str> = runs.iter().map(|r| r.label.as_str()).collect();
+    c.notes.insert(
+        0,
+        format!(
+            "groups are runtimes, not labels (labels in these runs: {})",
+            labels.into_iter().collect::<Vec<_>>().join(", ")
+        ),
+    );
+    Ok(c)
+}
+
 /// Compare runs grouped by `label`. `baseline` names the reference group.
 pub fn compare(runs: &[RunReport], baseline: &str) -> Result<Comparison> {
     let mut groups: BTreeMap<&str, Vec<&RunReport>> = BTreeMap::new();
@@ -306,6 +338,22 @@ mod tests {
             "{:?}",
             c.notes
         );
+        let mut same_label = runs.clone();
+        for r in &mut same_label {
+            r.label = "A".into();
+        }
+        let by = compare_by_runtime(&same_label, "upstream").unwrap();
+        assert_eq!(by.baseline.label, "upstream");
+        assert_eq!(by.candidates[0].0.label, "rageflow");
+        assert!(
+            by.candidates[0]
+                .1
+                .iter()
+                .any(|d| d.metric == "avg_fps" && d.better == Some(true))
+        );
+        assert!(by.notes[0].contains("groups are runtimes"));
+        assert!(compare_by_runtime(&same_label, "nope").is_err());
+
         runs[5].config.runtime = Some(rt("rageflow", "ccc"));
         let c = compare(&runs, "A").unwrap();
         assert!(

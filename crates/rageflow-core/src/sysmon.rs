@@ -147,6 +147,33 @@ impl SystemLog {
     }
 }
 
+/// Counters that could not be opened on this PC, and why; empty on success.
+/// Opens the counters once, so it is not free: call it when a view opens.
+pub fn unavailable_now(pid: Option<u32>) -> BTreeMap<String, String> {
+    platform::Probe::open(pid).unavailable()
+}
+
+/// Machine-wide sampling with no run going, for a dashboard: every `every`,
+/// `on_sample` gets the newest sample (process fields stay empty). Returns
+/// when `on_sample` returns false or `stop` is set.
+pub fn monitor(every: Duration, stop: &AtomicBool, on_sample: &mut dyn FnMut(SystemSample) -> bool) {
+    let t0 = Instant::now();
+    let mut probe = platform::Probe::open(None);
+    let mut next = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(mut s) = probe.sample() {
+            s.t_s = t0.elapsed().as_secs_f64();
+            if !on_sample(s) {
+                return;
+            }
+        }
+        next += every;
+        while !stop.load(Ordering::Relaxed) && Instant::now() < next {
+            std::thread::sleep(Duration::from_millis(50).min(next.saturating_duration_since(Instant::now())));
+        }
+    }
+}
+
 /// A running sampler. Call [`Sampler::stop`] to get the samples.
 pub struct Sampler {
     stop: Arc<AtomicBool>,
@@ -157,6 +184,17 @@ impl Sampler {
     /// Sample the system, and process `pid` when given, every `every`, with
     /// times measured from `t0`.
     pub fn start(pid: Option<u32>, t0: Instant, every: Duration) -> Sampler {
+        Self::start_live(pid, t0, every, None)
+    }
+
+    /// As [`Sampler::start`], and also send each sample to `live` as it is
+    /// taken (for a live view). A closed receiver is ignored.
+    pub fn start_live(
+        pid: Option<u32>,
+        t0: Instant,
+        every: Duration,
+        live: Option<std::sync::mpsc::Sender<SystemSample>>,
+    ) -> Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let handle = std::thread::Builder::new()
@@ -171,6 +209,9 @@ impl Sampler {
                 while !flag.load(Ordering::Relaxed) {
                     if let Some(mut s) = probe.sample() {
                         s.t_s = t0.elapsed().as_secs_f64();
+                        if let Some(tx) = &live {
+                            let _ = tx.send(s.clone());
+                        }
                         log.samples.push(s);
                     }
                     next += every;

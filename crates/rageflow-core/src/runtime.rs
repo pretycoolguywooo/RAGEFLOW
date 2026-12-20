@@ -562,6 +562,10 @@ pub struct RuntimeRef {
 pub struct Registry {
     pub schema: String,
     pub runtimes: Vec<RuntimeEntry>,
+    /// The runtime the GUI starts by default (`rageflow runtime use`). Older
+    /// registries have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
 }
 
 impl Default for Registry {
@@ -569,6 +573,7 @@ impl Default for Registry {
         Registry {
             schema: REGISTRY_SCHEMA.into(),
             runtimes: Vec::new(),
+            active: None,
         }
     }
 }
@@ -605,6 +610,11 @@ impl Registry {
 
     pub fn get(&self, name: &str) -> Option<&RuntimeEntry> {
         self.runtimes.iter().find(|r| r.name == name)
+    }
+
+    /// The selected runtime, if it is still registered.
+    pub fn active_entry(&self) -> Option<&RuntimeEntry> {
+        self.active.as_deref().and_then(|n| self.get(n))
     }
 
     pub fn require(&self, name: &str) -> Result<&RuntimeEntry> {
@@ -848,12 +858,26 @@ pub fn remove(home: &Home, name: &str, delete_files: bool) -> Result<Removed> {
         }
     }
     reg.runtimes.retain(|r| r.name != name);
+    if reg.active.as_deref() == Some(name) {
+        reg.active = None;
+    }
     reg.save(home)?;
     Ok(Removed {
         name: name.into(),
         ownership: e.ownership,
         deleted,
     })
+}
+
+/// Select the runtime runs start by default, or clear the choice with `None`.
+pub fn set_active(home: &Home, name: Option<&str>) -> Result<Registry> {
+    let mut reg = Registry::load(home)?;
+    if let Some(n) = name {
+        reg.require(n)?;
+    }
+    reg.active = name.map(str::to_owned);
+    reg.save(home)?;
+    Ok(reg)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1031,20 +1055,7 @@ mod tests {
     use super::*;
     use crate::testutil::Scratch;
 
-    /// A fake runtime folder: not a working vodka.exe, only bytes with markers,
-    /// used to test layout checks and the manifest.
-    fn fake_runtime(root: &Path, build: &str) -> PathBuf {
-        fs::create_dir_all(root.join("D3D12")).unwrap();
-        fs::create_dir_all(root.join("shader-replace")).unwrap();
-        fs::create_dir_all(root.join("data/7952987A")).unwrap();
-        let exe = format!("MZ test bytes VODKA-BUILD-ID:{build}; VODKA-CPU:x86-64-v3; end");
-        fs::write(root.join(EXE), exe).unwrap();
-        fs::write(root.join("D3D12/D3D12Core.dll"), b"agility").unwrap();
-        fs::write(root.join("shader-replace/0123456789abcdef.compute.dxil"), b"dxil").unwrap();
-        fs::write(root.join("data/7952987A/settings.ini"), b"personal").unwrap();
-        fs::write(root.join("vodka-launcher.exe"), b"launcher").unwrap();
-        root.to_path_buf()
-    }
+    use crate::testutil::fake_runtime;
 
     #[test]
     fn markers_are_read_from_bytes() {
@@ -1154,6 +1165,28 @@ mod tests {
             b1.join(EXE).is_file() && b2.join(EXE).is_file(),
             "the build folders stay"
         );
+    }
+
+    #[test]
+    fn active_runtime_is_selected_and_cleared_on_remove() {
+        let s = Scratch::new("rt-active");
+        let home = Home::at(s.0.join("home"));
+        let root = fake_runtime(&s.0.join("upstream"), "dev");
+        add(&home, "upstream", &root, None).unwrap();
+        assert!(Registry::load(&home).unwrap().active_entry().is_none());
+        assert!(set_active(&home, Some("nope")).is_err(), "only a registered runtime");
+        set_active(&home, Some("upstream")).unwrap();
+        let reg = Registry::load(&home).unwrap();
+        assert_eq!(reg.active_entry().map(|e| e.name.as_str()), Some("upstream"));
+        remove(&home, "upstream", false).unwrap();
+        assert_eq!(Registry::load(&home).unwrap().active, None);
+        // A registry written before `active` existed still loads.
+        fs::write(
+            home.registry_path(),
+            format!("{{\"schema\":\"{REGISTRY_SCHEMA}\",\"runtimes\":[]}}"),
+        )
+        .unwrap();
+        assert_eq!(Registry::load(&home).unwrap().active, None);
     }
 
     #[test]

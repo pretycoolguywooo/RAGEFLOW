@@ -16,13 +16,14 @@
 
 use crate::export::{RunData, write_run};
 use crate::ingest::presentmon::{self, Capture, ProcessFilter};
+use crate::ingest::vodka_log::FrameLine;
 use crate::ingest::vodka_log::ParsedLog;
 use crate::install::VodkaInstall;
 use crate::profile;
 use crate::report::{self, RunConfig, RunReport};
 use crate::runtime::{Check, Level, RuntimeEntry, RuntimeRef};
 use crate::scenario::Scenario;
-use crate::sysmon::{Sampler, SystemLog};
+use crate::sysmon::{Sampler, SystemLog, SystemSample};
 use crate::time;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
@@ -30,6 +31,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -56,6 +58,10 @@ pub struct Plan {
     pub sample_every: Duration,
     pub vodka_exe: Option<PathBuf>,
     pub runtime: Option<RuntimeRef>,
+    /// On Windows, start `vodka.exe` and PresentMon without a console window
+    /// (`CREATE_NO_WINDOW`). The desktop app sets it, because a windowed app
+    /// has no console for them to share; the command line leaves it off.
+    pub hide_console: bool,
 }
 
 /// What RAGEFLOW starts: one runtime folder and the game it runs.
@@ -238,6 +244,7 @@ pub fn plan(
         sample_every: Duration::from_secs(1),
         vodka_exe: Some(exe),
         runtime: target.runtime.clone(),
+        hide_console: false,
         scenario,
     })
 }
@@ -347,8 +354,21 @@ fn stop(child: &mut Child, grace: Duration) -> String {
     }
 }
 
-fn spawn_presentmon(pm: &Path, pid: u32, out: &Path, extra: &[String]) -> Result<Child> {
+/// `CREATE_NO_WINDOW`, for [`Plan::hide_console`].
+#[cfg(windows)]
+fn no_window(c: &mut Command, hide: bool) {
+    use std::os::windows::process::CommandExt;
+    if hide {
+        c.creation_flags(0x0800_0000);
+    }
+}
+
+#[cfg(not(windows))]
+fn no_window(_: &mut Command, _: bool) {}
+
+fn spawn_presentmon(pm: &Path, pid: u32, out: &Path, extra: &[String], hide: bool) -> Result<Child> {
     let mut c = Command::new(pm);
+    no_window(&mut c, hide);
     c.args(["--process_id", &pid.to_string(), "--output_file"])
         .arg(out)
         .args([
@@ -468,8 +488,64 @@ fn frame_generation_setting(env: &BTreeMap<String, String>, settings: &BTreeMap<
         .cloned()
 }
 
+/// Where a live run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Phase {
+    /// `vodka.exe` started; waiting for its first frame line.
+    Starting,
+    WarmingUp,
+    Measuring,
+    /// Closing `vodka.exe` and analysing.
+    Finishing,
+}
+
+/// Where a live run is, about twice a second.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    pub phase: Phase,
+    /// Seconds since `vodka.exe` started.
+    pub elapsed_s: f64,
+    /// Seconds into the current phase, and its length (`None` while starting,
+    /// because the first frame can take minutes on a cold cache).
+    pub phase_elapsed_s: f64,
+    pub phase_total_s: Option<f64>,
+}
+
+/// Receives what a run sees while it goes. Every method has a default that
+/// ignores it, so a caller implements only what it shows.
+pub trait Observer {
+    /// A line of plain progress text.
+    fn progress(&mut self, _message: &str) {}
+    fn status(&mut self, _status: &Status) {}
+    /// VODKA's once-a-second frame line, as parsed (times are seconds since start).
+    fn frame(&mut self, _frame: &FrameLine) {}
+    /// A system counter sample, as taken (about once a second).
+    fn system(&mut self, _sample: &SystemSample) {}
+}
+
+struct ProgressOnly<'a>(&'a mut dyn FnMut(&str));
+
+impl Observer for ProgressOnly<'_> {
+    fn progress(&mut self, message: &str) {
+        (self.0)(message)
+    }
+}
+
 /// Run the scenario once and write its run folder.
 pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Result<RunOutcome> {
+    run_once_observed(plan, repeat, &mut ProgressOnly(progress), &AtomicBool::new(false))
+}
+
+/// [`run_once`] with a live view and a stop request. Setting `stop` ends the
+/// run early: `vodka.exe` is closed as usual, the run folder is still
+/// written, and the run is never scored.
+pub fn run_once_observed(
+    plan: &Plan,
+    repeat: u32,
+    obs: &mut dyn Observer,
+    stop_req: &AtomicBool,
+) -> Result<RunOutcome> {
     let sc = &plan.scenario;
     let started = time::now_secs();
     let id = format!("{}-{}-{}-r{repeat}", sc.name, sc.label, time::compact(started));
@@ -501,6 +577,7 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
     let env = run_env(&plan.env, sc, &prof.data_dir, &prof.bindings_file, &log_file);
 
     let mut cmd = Command::new(&plan.program);
+    no_window(&mut cmd, plan.hide_console);
     cmd.args(&plan.args)
         .current_dir(&plan.cwd)
         .stdin(Stdio::null())
@@ -521,7 +598,7 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
         }))? + "\n",
     )?;
 
-    progress(&format!("starting {} (run {repeat})", plan.program.display()));
+    obs.progress(&format!("starting {} (run {repeat})", plan.program.display()));
     let t0 = Instant::now();
     let mut child = cmd
         .spawn()
@@ -530,10 +607,11 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
     let (tx, rx) = mpsc::channel();
     spawn_reader(child.stdout.take().unwrap(), tx.clone(), t0, false);
     spawn_reader(child.stderr.take().unwrap(), tx, t0, true);
-    let sampler = Sampler::start(Some(pid), t0, plan.sample_every);
+    let (live_tx, live_rx) = mpsc::channel();
+    let sampler = Sampler::start_live(Some(pid), t0, plan.sample_every, Some(live_tx));
     let pm_path = dir.join("presentmon.csv");
     let mut pm = match &sc.presentmon {
-        Some(p) => match spawn_presentmon(p, pid, &pm_path, &sc.presentmon_args) {
+        Some(p) => match spawn_presentmon(p, pid, &pm_path, &sc.presentmon_args, plan.hide_console) {
             Ok(c) => Some(c),
             Err(e) => {
                 warnings.push(format!("{e:#}"));
@@ -554,6 +632,8 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
     let mut exited_early = false;
     let mut exit: Option<String> = None;
     let mut announced = false;
+    let mut stopped_by_user = false;
+    let mut last_status = f64::NEG_INFINITY;
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
@@ -564,9 +644,14 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
                 let _ = writeln!(f, "{l}");
                 let frames_before = log.frames.len();
                 log.push_line_at(&l, t);
+                if log.frames.len() > frames_before
+                    && let Some(f) = log.frames.last()
+                {
+                    obs.frame(f);
+                }
                 if first_frame_at.is_none() && log.frames.len() > frames_before {
                     first_frame_at = Some(t);
-                    progress(&format!(
+                    obs.progress(&format!(
                         "first frame after {t:.0} s; warming up for {:.0} s",
                         sc.warmup_s
                     ));
@@ -578,11 +663,42 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+        while let Ok(sample) = live_rx.try_recv() {
+            obs.system(&sample);
+        }
         let now = t0.elapsed().as_secs_f64();
+        if now - last_status >= 0.5 {
+            last_status = now;
+            obs.status(&match first_frame_at {
+                None => Status {
+                    phase: Phase::Starting,
+                    elapsed_s: now,
+                    phase_elapsed_s: now,
+                    phase_total_s: None,
+                },
+                Some(f) if now < f + sc.warmup_s => Status {
+                    phase: Phase::WarmingUp,
+                    elapsed_s: now,
+                    phase_elapsed_s: now - f,
+                    phase_total_s: Some(sc.warmup_s),
+                },
+                Some(f) => Status {
+                    phase: Phase::Measuring,
+                    elapsed_s: now,
+                    phase_elapsed_s: (now - f - sc.warmup_s).min(sc.measure_s),
+                    phase_total_s: Some(sc.measure_s),
+                },
+            });
+        }
+        if stop_req.load(Ordering::Relaxed) {
+            stopped_by_user = true;
+            exit = Some("stopped from RAGEFLOW before the measurement finished".into());
+            break;
+        }
         if let Some(f) = first_frame_at {
             if !announced && now >= f + sc.warmup_s {
                 announced = true;
-                progress(&format!("measuring for {:.0} s", sc.measure_s));
+                obs.progress(&format!("measuring for {:.0} s", sc.measure_s));
             }
             if now >= f + end_after {
                 break;
@@ -602,6 +718,13 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
             break;
         }
     }
+    obs.status(&Status {
+        phase: Phase::Finishing,
+        elapsed_s: t0.elapsed().as_secs_f64(),
+        phase_elapsed_s: 0.0,
+        phase_total_s: None,
+    });
+    obs.progress("closing vodka.exe");
     let stopped = stop(&mut child, Duration::from_secs_f64(sc.stop_grace_s));
     let exit = exit.map_or(stopped.clone(), |e| format!("{e}; {stopped}"));
     while let Ok(line) = rx.recv_timeout(Duration::from_millis(300)) {
@@ -653,7 +776,7 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
         exited_early,
         warnings,
     };
-    let a = analyze(
+    let mut a = analyze(
         collected,
         Meta {
             id,
@@ -665,6 +788,13 @@ pub fn run_once(plan: &Plan, repeat: u32, progress: &mut dyn FnMut(&str)) -> Res
             hardware: plan.hardware.clone(),
         },
     );
+    if stopped_by_user {
+        a.report.validity.scored = false;
+        a.report
+            .validity
+            .reasons
+            .insert(0, "stopped before the measurement finished".into());
+    }
     write_run(
         &dir,
         &a.report,
@@ -746,6 +876,7 @@ mod tests {
             sample_every: Duration::from_millis(200),
             vodka_exe: None,
             runtime: None,
+            hide_console: true,
         }
     }
 
@@ -822,6 +953,62 @@ mod tests {
                 .any(|r| r.contains("no frame data") || r.contains("ended before"))
         );
         assert!(out.report.exit.as_deref().unwrap().contains("exited by itself"));
+    }
+
+    #[test]
+    fn a_stopped_run_is_written_and_not_scored_and_live_data_arrives() {
+        #[derive(Default)]
+        struct Seen {
+            frames: usize,
+            statuses: Vec<Phase>,
+        }
+        impl Observer for Seen {
+            fn frame(&mut self, f: &FrameLine) {
+                assert!(f.fps > 0.0);
+                self.frames += 1;
+            }
+            fn status(&mut self, s: &Status) {
+                self.statuses.push(s.phase);
+            }
+        }
+        let s = Scratch::new("runner-stop");
+        let plan = fake_plan(&s.0, "run", 1.0, 30.0);
+        let stop = AtomicBool::new(false);
+        let mut seen = Seen::default();
+        // Ask to stop once frames are flowing, from inside the observer's thread.
+        struct StopAfter<'a> {
+            inner: &'a mut Seen,
+            stop: &'a AtomicBool,
+        }
+        impl Observer for StopAfter<'_> {
+            fn frame(&mut self, f: &FrameLine) {
+                self.inner.frame(f);
+                if self.inner.frames >= 5 {
+                    self.stop.store(true, Ordering::Relaxed);
+                }
+            }
+            fn status(&mut self, s: &Status) {
+                self.inner.status(s);
+            }
+        }
+        let out = run_once_observed(
+            &plan,
+            1,
+            &mut StopAfter {
+                inner: &mut seen,
+                stop: &stop,
+            },
+            &stop,
+        )
+        .unwrap();
+        assert!(seen.frames >= 5);
+        assert_eq!(seen.statuses.last(), Some(&Phase::Finishing));
+        assert!(!out.report.validity.scored);
+        assert_eq!(
+            out.report.validity.reasons[0],
+            "stopped before the measurement finished"
+        );
+        assert!(out.dir.join("run.json").is_file());
     }
 
     #[test]

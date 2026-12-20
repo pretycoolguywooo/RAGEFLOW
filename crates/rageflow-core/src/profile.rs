@@ -73,6 +73,12 @@ impl Ini {
         }
     }
 
+    /// Remove every assignment of `key`; other lines stay as they are.
+    pub fn remove(&mut self, key: &str) {
+        self.lines
+            .retain(|l| !split_kv(l).is_some_and(|(k, _)| k.eq_ignore_ascii_case(key)));
+    }
+
     pub fn entries(&self) -> BTreeMap<String, String> {
         self.lines
             .iter()
