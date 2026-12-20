@@ -139,8 +139,25 @@ pub fn fnv1a64(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
+/// The canonical form of `p`, even when its last parts do not exist yet:
+/// canonicalize the nearest existing ancestor and add the rest back. (On
+/// Windows canonical paths carry a `\\?\` prefix, so a raw path and a
+/// canonical one never compare equal.)
 fn canonical_or_self(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    let mut rest = Vec::new();
+    let mut cur = p;
+    loop {
+        if let Ok(c) = fs::canonicalize(cur) {
+            return rest.iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
 }
 
 /// Build the isolated data folder under `run_dir/data`.
