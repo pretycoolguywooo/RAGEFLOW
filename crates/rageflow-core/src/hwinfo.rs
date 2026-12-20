@@ -26,14 +26,50 @@ pub struct RamInfo {
     pub available_mib: u64,
 }
 
+/// What kind of device a DXGI adapter is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterKind {
+    /// A physical graphics card or integrated GPU.
+    #[default]
+    Hardware,
+    /// A software rasterizer (DXGI_ADAPTER_FLAG_SOFTWARE), e.g. WARP.
+    Software,
+    /// Microsoft's Basic Render or Basic Display adapter (vendor 0x1414),
+    /// which some systems list without the software flag.
+    MicrosoftBasic,
+    /// A remote-session adapter (DXGI_ADAPTER_FLAG_REMOTE).
+    Remote,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuInfo {
     pub name: String,
     pub vendor_id: u32,
     pub device_id: u32,
+    #[serde(default)]
+    pub subsys_id: u32,
+    #[serde(default)]
+    pub revision: u32,
     pub dedicated_vram_mib: u64,
     pub shared_memory_mib: u64,
+    /// True for every kind but hardware. Kept for older readers of the JSON.
     pub software: bool,
+    #[serde(default)]
+    pub kind: AdapterKind,
+    /// The adapter's locally unique ID as `high:low` hex, valid until reboot.
+    #[serde(default)]
+    pub luid: String,
+    /// How many DXGI adapter entries were folded into this one device.
+    #[serde(default = "one")]
+    pub dxgi_entries: u32,
+    /// LUIDs of other entries with the same PCI IDs and VRAM that were
+    /// folded into this device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_luids: Vec<String>,
+    /// DXGI's own high-performance choice (`EnumAdapterByGpuPreference`).
+    #[serde(default)]
+    pub high_performance: bool,
     /// Driver version as Windows reports it (e.g. 32.0.15.6094).
     pub driver_version: Measured<String>,
     /// NVIDIA's own numbering (e.g. 560.94), derived from the Windows version.
@@ -42,6 +78,84 @@ pub struct GpuInfo {
     /// of the check. VODKA reads the same figure for its own process.
     pub budget_mib: Measured<u64>,
     pub current_usage_mib: Measured<u64>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// The kind of an adapter from its DXGI flags and vendor.
+pub fn adapter_kind(vendor_id: u32, software_flag: bool, remote_flag: bool) -> AdapterKind {
+    if software_flag {
+        AdapterKind::Software
+    } else if vendor_id == MICROSOFT_VENDOR {
+        AdapterKind::MicrosoftBasic
+    } else if remote_flag {
+        AdapterKind::Remote
+    } else {
+        AdapterKind::Hardware
+    }
+}
+
+/// Folds DXGI's adapter list into one entry per device.
+///
+/// DXGI can list one card more than once: the same LUID repeated, or
+/// several LUIDs for one card (seen with display-capture and virtual-display
+/// drivers, and after a driver reset). Entries with the same LUID are one
+/// adapter. Hardware entries with the same vendor, device, subsystem,
+/// revision and dedicated VRAM are folded into one device, with the other
+/// LUIDs kept in `other_luids`; two identical cards in one PC would also be
+/// folded, which the LUID list shows. Hardware comes first, DXGI's
+/// high-performance choice first among it, then by VRAM.
+pub fn fold_adapters(raw: Vec<GpuInfo>) -> Vec<GpuInfo> {
+    let mut out: Vec<GpuInfo> = Vec::new();
+    for g in raw {
+        if let Some(same) = out.iter_mut().find(|o| !g.luid.is_empty() && o.luid == g.luid) {
+            same.dxgi_entries += g.dxgi_entries;
+            same.high_performance |= g.high_performance;
+            continue;
+        }
+        if g.kind == AdapterKind::Hardware
+            && let Some(twin) = out.iter_mut().find(|o| {
+                o.kind == AdapterKind::Hardware
+                    && o.vendor_id == g.vendor_id
+                    && o.device_id == g.device_id
+                    && o.subsys_id == g.subsys_id
+                    && o.revision == g.revision
+                    && o.dedicated_vram_mib == g.dedicated_vram_mib
+            })
+        {
+            twin.dxgi_entries += g.dxgi_entries;
+            if !twin.other_luids.contains(&g.luid) && twin.luid != g.luid {
+                twin.other_luids.push(g.luid.clone());
+            }
+            if g.high_performance && !twin.high_performance {
+                // Keep the figures of the entry DXGI itself would pick.
+                let (entries, mut luids, old) = (
+                    twin.dxgi_entries,
+                    std::mem::take(&mut twin.other_luids),
+                    twin.luid.clone(),
+                );
+                luids.retain(|l| l != &g.luid);
+                luids.push(old);
+                *twin = GpuInfo {
+                    dxgi_entries: entries,
+                    other_luids: luids,
+                    ..g
+                };
+            }
+            continue;
+        }
+        out.push(g);
+    }
+    out.sort_by_key(|g| {
+        (
+            g.kind != AdapterKind::Hardware,
+            !g.high_performance,
+            std::cmp::Reverse(g.dedicated_vram_mib),
+        )
+    });
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,15 +177,20 @@ pub struct HardwareInfo {
 }
 
 impl HardwareInfo {
-    /// The real GPU: the hardware adapter with the most dedicated VRAM,
-    /// skipping Microsoft's Basic Render/Display adapters (vendor 0x1414),
-    /// which some systems list without the software flag.
+    /// The real GPU: DXGI's high-performance hardware adapter, else the
+    /// hardware adapter with the most dedicated VRAM. Software, remote and
+    /// Microsoft Basic adapters are never picked.
     pub fn primary_gpu(&self) -> Option<&GpuInfo> {
-        let gpus = self.gpus.value()?;
-        gpus.iter()
-            .filter(|g| !g.software && g.vendor_id != MICROSOFT_VENDOR)
-            .max_by_key(|g| g.dedicated_vram_mib)
-            .or_else(|| gpus.iter().find(|g| !g.software))
+        let hardware = || {
+            self.gpus
+                .value()
+                .into_iter()
+                .flatten()
+                .filter(|g| g.kind == AdapterKind::Hardware && g.vendor_id != MICROSOFT_VENDOR)
+        };
+        hardware()
+            .find(|g| g.high_performance)
+            .or_else(|| hardware().max_by_key(|g| g.dedicated_vram_mib))
     }
 }
 
@@ -214,8 +333,9 @@ mod platform {
     use super::*;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-        IDXGIAdapter3, IDXGIDevice, IDXGIFactory1,
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1, IDXGIAdapter3, IDXGIDevice,
+        IDXGIFactory1, IDXGIFactory6,
     };
     use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
     use windows::Win32::System::SystemInformation::{
@@ -362,6 +482,15 @@ mod platform {
     fn gpus() -> anyhow::Result<Vec<GpuInfo>> {
         // SAFETY: plain COM factory creation.
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }?;
+        let luid_text = |l: windows::Win32::Foundation::LUID| format!("{:08x}:{:08x}", l.HighPart as u32, l.LowPart);
+        // DXGI's own high-performance pick, as a game asking for one gets it.
+        let preferred = factory.cast::<IDXGIFactory6>().ok().and_then(|f6| {
+            // SAFETY: index 0 of the preference order; an error means none.
+            let a: IDXGIAdapter1 =
+                unsafe { f6.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) }.ok()?;
+            // SAFETY: a valid adapter.
+            unsafe { a.GetDesc1() }.ok().map(|d| luid_text(d.AdapterLuid))
+        });
         let mut out = Vec::new();
         for i in 0.. {
             // SAFETY: enumeration stops at the first error (DXGI_ERROR_NOT_FOUND).
@@ -407,20 +536,33 @@ mod platform {
             let nvidia_driver = (desc.VendorId == 0x10de)
                 .then(|| driver_version.value().and_then(|v| nvidia_driver_from_windows(v)))
                 .flatten();
+            let kind = adapter_kind(
+                desc.VendorId,
+                desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0,
+                desc.Flags & (DXGI_ADAPTER_FLAG_REMOTE.0 as u32) != 0,
+            );
+            let luid = luid_text(desc.AdapterLuid);
             out.push(GpuInfo {
                 name,
                 vendor_id: desc.VendorId,
                 device_id: desc.DeviceId,
+                subsys_id: desc.SubSysId,
+                revision: desc.Revision,
                 dedicated_vram_mib: (desc.DedicatedVideoMemory as u64) >> 20,
                 shared_memory_mib: (desc.SharedSystemMemory as u64) >> 20,
-                software: desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0,
+                software: kind != AdapterKind::Hardware,
+                kind,
+                high_performance: preferred.as_deref() == Some(luid.as_str()) && kind == AdapterKind::Hardware,
+                luid,
+                dxgi_entries: 1,
+                other_luids: Vec::new(),
                 driver_version,
                 nvidia_driver,
                 budget_mib,
                 current_usage_mib,
             });
         }
-        Ok(out)
+        Ok(fold_adapters(out))
     }
 }
 
@@ -615,9 +757,16 @@ mod tests {
                 name: gpu.into(),
                 vendor_id: 0x10de,
                 device_id: 0x2504,
+                subsys_id: 0x397d1462,
+                revision: 0xa1,
                 dedicated_vram_mib: vram,
                 shared_memory_mib: 16000,
                 software: false,
+                kind: AdapterKind::Hardware,
+                luid: "00000000:0000d1a2".into(),
+                dxgi_entries: 1,
+                other_luids: Vec::new(),
+                high_performance: false,
                 driver_version: Measured::Value("32.0.15.6094".into()),
                 nvidia_driver: Some("560.94".into()),
                 budget_mib: Measured::Value(budget),
@@ -642,6 +791,7 @@ mod tests {
             let mut basic = g[0].clone();
             basic.name = "Microsoft Basic Render Driver".into();
             basic.vendor_id = MICROSOFT_VENDOR;
+            basic.kind = AdapterKind::MicrosoftBasic;
             basic.dedicated_vram_mib = 0;
             g.insert(0, basic);
         }
@@ -649,6 +799,68 @@ mod tests {
         let other = hw("AMD Ryzen 5 7600", "NVIDIA GeForce RTX 3070", 8_000, 7_400, 16_000);
         let notes = check_target(&other, &RTX3060_7800X3D);
         assert_eq!(notes.len(), 5, "{notes:?}");
+    }
+
+    fn entry(name: &str, vendor: u32, luid: &str, vram: u64, kind: AdapterKind) -> GpuInfo {
+        let mut g = hw("cpu", name, vram, vram, 1).gpus.value().unwrap()[0].clone();
+        g.vendor_id = vendor;
+        g.luid = luid.into();
+        g.kind = kind;
+        g.software = kind != AdapterKind::Hardware;
+        g
+    }
+
+    /// The user's RTX 3060 PC listed the card three times and the Basic
+    /// Render Driver once: one card, one software device.
+    #[test]
+    fn folds_repeated_adapters() {
+        let card = |luid| entry("NVIDIA GeForce RTX 3060", 0x10de, luid, 12_110, AdapterKind::Hardware);
+        let mut preferred = card("00000000:00011a2c");
+        preferred.high_performance = true;
+        preferred.budget_mib = Measured::Value(11_342);
+        let basic = {
+            let mut b = entry(
+                "Microsoft Basic Render Driver",
+                MICROSOFT_VENDOR,
+                "00000000:0000c1f0",
+                0,
+                AdapterKind::MicrosoftBasic,
+            );
+            b.device_id = 0x8c;
+            b
+        };
+        let folded = fold_adapters(vec![
+            card("00000000:0000d1a2"),
+            card("00000000:0000d1a2"),
+            basic.clone(),
+            preferred,
+        ]);
+        assert_eq!(folded.len(), 2, "{folded:#?}");
+        assert_eq!(folded[0].name, "NVIDIA GeForce RTX 3060");
+        assert_eq!(folded[0].dxgi_entries, 3);
+        assert!(folded[0].high_performance);
+        assert_eq!(folded[0].luid, "00000000:00011a2c");
+        assert_eq!(folded[0].other_luids, vec!["00000000:0000d1a2".to_owned()]);
+        assert_eq!(folded[0].budget_mib, Measured::Value(11_342));
+        assert_eq!(folded[1].kind, AdapterKind::MicrosoftBasic);
+        let h = HardwareInfo {
+            gpus: Measured::Value(folded),
+            ..hw("cpu", "x", 1, 1, 1)
+        };
+        assert_eq!(h.primary_gpu().unwrap().luid, "00000000:00011a2c");
+    }
+
+    #[test]
+    fn different_cards_stay_apart() {
+        let a = entry("NVIDIA GeForce RTX 3060", 0x10de, "0:1", 12_110, AdapterKind::Hardware);
+        let mut b = entry("AMD Radeon(TM) Graphics", 0x1002, "0:2", 512, AdapterKind::Hardware);
+        b.device_id = 0x164e;
+        let folded = fold_adapters(vec![b, a]);
+        assert_eq!(folded.len(), 2);
+        assert_eq!(folded[0].vendor_id, 0x10de, "most VRAM first with no DXGI preference");
+        assert_eq!(adapter_kind(0x1414, false, false), AdapterKind::MicrosoftBasic);
+        assert_eq!(adapter_kind(0x10de, false, true), AdapterKind::Remote);
+        assert_eq!(adapter_kind(0x10de, true, false), AdapterKind::Software);
     }
 
     #[test]

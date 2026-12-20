@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use rageflow_core::export::{RunData, find_runs, read_run, write_compare, write_run};
-use rageflow_core::hwinfo::{self, HardwareInfo};
+use rageflow_core::hwinfo::{self, AdapterKind, HardwareInfo};
 use rageflow_core::ingest::presentmon::{self, ProcessFilter};
 use rageflow_core::ingest::vodka_log::ParsedLog;
 use rageflow_core::install;
@@ -121,12 +121,11 @@ fn print_hw(h: &HardwareInfo) {
     );
     match &h.gpus {
         Measured::Value(gpus) => {
-            for g in gpus {
+            for g in gpus.iter().filter(|g| g.kind == AdapterKind::Hardware) {
                 let primary = h.primary_gpu().is_some_and(|p| std::ptr::eq(p, g));
                 println!(
-                    "GPU       {}{}{}",
+                    "GPU       {}{}",
                     g.name,
-                    if g.software { " (software)" } else { "" },
                     if primary { "  <- used for checks" } else { "" }
                 );
                 println!(
@@ -143,6 +142,46 @@ fn print_hw(h: &HardwareInfo) {
                         .map(|n| format!(" (NVIDIA {n})"))
                         .unwrap_or_default()
                 );
+                println!(
+                    "          PCI {:04x}:{:04x} subsystem {:08x} rev {:02x}, LUID {}{}",
+                    g.vendor_id,
+                    g.device_id,
+                    g.subsys_id,
+                    g.revision,
+                    g.luid,
+                    if g.high_performance {
+                        ", Windows' high-performance GPU"
+                    } else {
+                        ""
+                    }
+                );
+                if g.dxgi_entries > 1 {
+                    let extra = if g.other_luids.is_empty() {
+                        "the same LUID each time".to_owned()
+                    } else {
+                        format!("other LUIDs {}", g.other_luids.join(", "))
+                    };
+                    println!(
+                        "          Windows listed this card {} times ({extra}); shown once",
+                        g.dxgi_entries
+                    );
+                }
+            }
+            let others: Vec<_> = gpus.iter().filter(|g| g.kind != AdapterKind::Hardware).collect();
+            if !others.is_empty() {
+                let names: Vec<String> = others
+                    .iter()
+                    .map(|g| {
+                        let kind = match g.kind {
+                            AdapterKind::Software => "software",
+                            AdapterKind::MicrosoftBasic => "Microsoft basic adapter",
+                            AdapterKind::Remote => "remote session",
+                            AdapterKind::Hardware => "hardware",
+                        };
+                        format!("{} ({kind})", g.name)
+                    })
+                    .collect();
+                println!("Not GPUs  {} - never used for runs or checks", names.join(", "));
             }
         }
         Measured::Unavailable(r) => println!("GPU       unavailable ({r})"),
