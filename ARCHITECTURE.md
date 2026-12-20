@@ -1,6 +1,6 @@
 # RAGEFLOW Architecture
 
-Phase 1 document. Part A describes VODKA as it is today. Part B describes how RAGEFLOW is meant to sit beside it.
+Part A describes VODKA as it is today, including what `vodka.exe` needs to start with no launcher (A.8) and how it is built (A.9). Part B describes RAGEFLOW, which starts VODKA or VODKA-RAGEFLOW directly, and the runtime manager (B.7, B.8).
 
 **Audited source:** `skuza-oss/vodka` at commit `da4549a` (release v0.8.1, 2026-12-19). File references are relative to that checkout.
 
@@ -119,8 +119,62 @@ These matter because RAGEFLOW must not duplicate them. All of them are **[CONFIR
   - It downloads runtimes (Agility SDK, DLSS, Streamline, FidelityFX, XeSS, SDL3, MFG-Unlocker and others), pinned by SHA-256, automatically by default.
   - Crash reports are local text that the user pastes into an issue by hand.
 
----
+### A.8 What `vodka.exe` needs to start, with no launcher
 
+RAGEFLOW starts `vodka.exe` itself, so it has to give it everything a launcher would. All of this is **[CONFIRMED]** in the source at `da4549a`.
+
+**Launchers in the picture.**
+- VODKA ships its own launcher, `vodka-launcher.exe` (the Tauri app in `launcher/`). Everything below is what it does for Play.
+- The user's current VODKA is managed by **America's Launcher**, a separate third-party C# launcher (`isaac-btw/AmericasLauncher`, listed in `awesome-gta6-reverse-engineering`). It downloads or builds several runtimes, VODKA among them.
+- RAGEFLOW uses neither. It never reads their settings, never writes into their folders, and needs neither to be installed. Earlier RAGEFLOW docs never integrated America's Launcher; R1 did read VODKA's own `launcher-config.json` to find folders, and that is now only an optional, read-only hint for `rageflow detect`.
+
+**Command line.** `vodka.exe run <game>\game_scarlett_master.exe --execute --console series-s|series-x [--stream-budget MB] [--card-budget MB] -- [-skipToIIS]`
+- Arguments after `--` go to the title. The launcher passes `-skipToIIS` by default (`skip_intro = true`), which skips the intro.
+- The working folder is the runtime folder (the one holding `vodka.exe`); stdin is null; stdout and stderr are piped (`process/environment.rs`, `platform/windows/launch.rs`).
+- Other subcommands that matter: `vodka.exe config` prints and checks the folders the environment gives; `vodka.exe prepare-shaders <game> --console <c> --pipelines` warms the shader cache offline with the same cache key as `run`; `vodka.exe --version` prints `vodka <version>`.
+
+**Files beside `vodka.exe`.**
+
+| Path | Needed | Why |
+| --- | --- | --- |
+| `D3D12\D3D12Core.dll` | yes | `vodka.exe` exports `D3D12SDKVersion = 620` and `D3D12SDKPath = .\D3D12\`; with those exports and no such file Windows makes no D3D12 device (`apps/larp/src/agility.rs`). It is the Agility SDK 1.620.2 from nuget.org, redistributable. |
+| `shader-replace\` | yes | Replacement shaders compiled by `apps/larp/build.rs` for that exact build. The launcher refuses to start without it. |
+| `SDL3.dll` | no | Controllers through SDL3. |
+| `dlss\`, `fsr\`, `xess\`, `streamline\`, `mfg\` | no | Upscalers and frame generation. Also looked for in `<game>\bin\<name>`. |
+| `.vodka-install.lock` | no | VODKA's launcher opens it with no sharing while it plays or updates (`instance/lease.rs`). |
+
+None of the optional runtimes ship in VODKA's release zip. VODKA's launcher, or `scripts/get-runtimes.ps1`, downloads them from their publishers with pinned SHA-256 hashes.
+
+**CPU.** Release builds are compiled with `-C target-cpu=x86-64-v3` and carry the marker `VODKA-CPU:x86-64-v3;`. The launcher refuses to start one on a CPU without AVX2, BMI1/2, FMA, F16C, LZCNT, MOVBE and the rest (`launcher/src-tauri/src/cpu.rs`). The 7800X3D has all of them.
+
+**Environment the launcher sets for Play with default settings** (`process/environment.rs`):
+- Always: `LARP_LOG=info`, `NO_COLOR=1`, `LARP_GAME_DIR`, `LARP_CACHE_DIR`, `LARP_SHADER_REPLACE`, `LARP_DATA_DIR`, `LARP_MNK_BINDINGS`, `LARP_DLSS_PATH`, `LARP_FSR_PATH`, `LARP_XESS_PATH`, `LARP_STREAMLINE_DIR` (when present), `LARP_RT=hardware`, `LARP_ULTRAWIDE=0`, `LARP_LAZY_PIPELINES=0`, `LARP_PERF_OVERLAY=0`, `LARP_OVERLAY_THEME`.
+- Only when a launcher setting is changed from its default: `LARP_NO_TEARING`, `LARP_VSYNC`, `LARP_ASYNC_COMPUTE=0`, `LARP_SUBRENDER_WORKERS`, `LARP_KEPT_MIPS_MB`, `LARP_DSTORAGE_CACHE_GB`, `LARP_MIP_BIAS`, `LARP_RESOLUTION`, `LARP_DLSS_PRESET`, `LARP_OWNED`, DualSense switches and the frame-generation plugins.
+- Before each launch it removes every inherited variable it manages, so nothing from an earlier run leaks in.
+- Game settings such as `upscaler`, `taa` or `frame_generation` are read from `settings.ini`; their `LARP_*` variables override the file.
+
+**Where the runtime writes.**
+- Settings and saves: `LARP_DATA_DIR` (`<data>\7952987A\`). Shader and pipeline caches: `LARP_CACHE_DIR` (`<cache>\shaders\`, which the launcher creates first). Without the variables: `data` or `cache` beside `vodka.exe` if those folders exist, else `%LOCALAPPDATA%\larp\` (`crates/larp-core/src/config.rs`). Neither may sit inside a VODKA source checkout.
+- Bindings: the file `LARP_MNK_BINDINGS` names. The launcher keeps `bindings.ini` in the game folder, or in the data folder when the game folder has none (`launcher/src-tauri/src/bindings.rs`). **Without the variable the runtime looks beside `vodka.exe` and in `%LOCALAPPDATA%\larp` and can write a default file there** (`larp-hle/src/modules/gameinput/mnk.rs`). So a direct launch must always set it.
+- The log: only where `LARP_LOG_FILE` points.
+
+**Things the launcher does that RAGEFLOW deliberately does not do.** Each changes the PC outside VODKA's folders, so it stays the user's choice:
+- `vodka.exe nvprofile` raises the NVIDIA driver's shader heap for `vodka.exe` in the driver profile. It needs administrator rights and changes a driver setting.
+- The "high performance GPU" fix writes `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`.
+- Page file and HAGS fixes change Windows settings.
+- RAGEFLOW reports these where it can read them (HAGS today) and leaves the change to the user.
+
+### A.9 How VODKA is built from source
+
+**[CONFIRMED]** from `README.md` "Build from source", `rust-toolchain.toml`, `apps/larp/build.rs` and `scripts/build-release.ps1`:
+- **Toolchain:** Rust 1.98.1 for `x86_64-pc-windows-msvc` (pinned), Visual Studio Build Tools with the C++ x64 workload and the Windows SDK, and the x64 DirectX Shader Compiler (`dxc.exe`, from the newest Windows Kit unless `DXC` names one). The launcher also needs Node.js 24, pnpm 11 and WebView2; NSIS only for the installer. **The runtime alone needs neither Node nor the launcher.**
+- **Runtime build:** `cargo build --release --locked -p larp --target x86_64-pc-windows-msvc`, with `RUSTFLAGS=-C target-cpu=x86-64-v3`, fat LTO, one codegen unit, and `VODKA_BUILD_ID=<commit12>-<yyyyMMddHHmmss>` (otherwise `dev`). The ID is embedded as `VODKA-BUILD-ID:<id>;` and logged as `vodka build`.
+- **Shaders:** `apps/larp/build.rs` compiles the replacement shaders with DXC (up to four workers) and stages them below the checkout. They must travel with that `vodka.exe` as `shader-replace\`.
+- **Packaging:** `scripts/build-release.ps1` refuses a dirty checkout, checks that all version numbers agree, runs `vodka.exe shader-key` to check the embedded translation manifest, and writes a portable folder, zip, installer and checksums under `dist\`. It also builds `vodka-launcher.exe`, which RAGEFLOW does not need.
+- **CI:** VODKA's own checks run on GitHub's `windows-2025` runners (`.github/workflows/check.yml`), so a VODKA-RAGEFLOW build can run on GitHub Actions too.
+- **Licence:** GPL-3.0-or-later. Every binary must come with the complete corresponding source for that exact build, including build scripts and shader sources.
+
+---
 
 ## Part B: RAGEFLOW and VODKA-RAGEFLOW (proposed)
 
@@ -133,7 +187,10 @@ The project is two separate repositories with one contract between them.
 | Repository | `pretycoolguywooo/RAGEFLOW` (private) | `pretycoolguywooo/VODKA-RAGEFLOW` (private; to be created on approval) |
 | Licence | the user's choice (GPL-3.0-or-later suggested) | GPL-3.0-or-later, as VODKA |
 | Contains | RAGEFLOW's own code only. No VODKA source, no vendor runtimes, no game files | VODKA's source plus RAGEFLOW patches. No vendor runtimes, no game files |
-| Builds | `rageflow.exe`, the GUI | `vodka.exe` (drop-in replacement) |
+| Builds | `rageflow.exe`, the GUI | `vodka.exe` plus `shader-replace\`, compiled and packaged by us (B.8) |
+| Distributed | by us, from the RAGEFLOW repo's CI | by us, from the VODKA-RAGEFLOW repo's CI, installed by RAGEFLOW's runtime manager (B.7) |
+
+**The chain:** RAGEFLOW GUI → RAGEFLOW Core → VODKA-RAGEFLOW (`vodka.exe`) → the game. No other launcher sits in it. RAGEFLOW starts the runtime directly, as A.8 describes, and can also start an upstream VODKA build for comparisons.
 
 ### B.1 Design principles
 
@@ -146,7 +203,8 @@ The project is two separate repositories with one contract between them.
    - Against VODKA-RAGEFLOW, it uses the fork's telemetry.
 4. **No second asset cache.** VODKA already caches translations, PSOs, decoded DirectStorage data, mips and inflate output. Memory work tunes those, in the fork if needed.
 5. **Native frames only.** Frame-generation runs are tagged and never compared with native ones.
-6. **Keep the player's cache.** Fork changes stay out of `larp-shader` and `shader_cache.rs` unless the gain justifies a translation rebuild, and the cache impact is stated up front. New switches that don't change pipeline descriptions are registered as runtime-only so they don't re-key the warm manifest.
+6. **Keep caches warm.** Each runtime has its own RAGEFLOW-owned shader cache, never the player's. Fork changes stay out of `larp-shader` and `shader_cache.rs` unless the gain justifies a translation rebuild, and the cache impact is stated up front. New switches that don't change pipeline descriptions are registered as runtime-only so they don't re-key the warm manifest.
+7. **No outside launcher.** RAGEFLOW starts the runtime itself (A.8). It does not read, call or depend on VODKA's launcher or America's Launcher.
 
 ### B.2 Components
 
@@ -157,14 +215,15 @@ The project is two separate repositories with one contract between them.
                 │ local IPC (JSON over a named pipe)
 ┌───────────────┴──────────────── RAGEFLOW CORE (Rust) ─────────────────────┐
 │ hwinfo    verify CPU / GPU / VRAM / RAM / driver / OS                      │
-│ profiles  isolated data folder, settings.ini copy + overrides, backups     │
-│ launcher  spawn vodka.exe (stock or fork) with env overrides               │
+│ runtime   registered + managed vodka.exe builds, manifests, update/rollback│
+│ profiles  named profiles, per-run copy of settings, bindings and saves     │
+│ runner    checks, then spawn vodka.exe directly (no launcher) with its env  │
 │ ingest    A) fork telemetry ring   B) VODKA log lines   C) PresentMon CSV  │
 │ sysmon    CPU, RAM, commit, disk, GPU engine, VRAM (Windows counters)      │
 │ bench     warm-up, repeats, ABAB order, gates, statistics                  │
 │ store     run.json / frames.csv / compare.json, captures kept out of Git   │
 └───────────────┬───────────────────────────────────────────────────────────┘
-                │ spawns (never modifies the install)
+                │ spawns directly (never modifies an install it does not own)
 ┌───────────────┴───────────────────────────────────────────────────────────┐
 │ vodka.exe – stock VODKA   or   VODKA-RAGEFLOW build                        │
 │   VODKA-RAGEFLOW adds:  rageflow telemetry writer (Meter::frame hook)      │
@@ -223,31 +282,73 @@ RAGEFLOW refuses fork-only features when the command is missing, so it treats th
 ### B.5 Safety boundaries
 
 These hold for both repositories:
-- RAGEFLOW never writes inside the game folder, the user's VODKA install, saves or settings.
-  - Benchmark runs use a copied `settings.ini` and save fixture through `LARP_DATA_DIR`.
-  - VODKA itself still uses its normal shader cache during a run, as in normal play, so runs are warm.
-- A VODKA-RAGEFLOW build is installed side by side, in its own folder, never over the user's VODKA.
+- RAGEFLOW never writes inside the game folder, the user's existing VODKA install (including America's Launcher's folders), saves or settings.
+  - Benchmark runs use copied `settings.ini`, `bindings.ini` and saves through `LARP_DATA_DIR` and `LARP_MNK_BINDINGS`.
+  - Each runtime gets RAGEFLOW's own shader cache (`<home>\cache\<runtime>`), so the player's cache is never written. The cost: the first runs of a new runtime are cold, which the cold-cache gate catches; `rageflow` can warm it with `prepare-shaders` later (B.7).
+- VODKA-RAGEFLOW is installed side by side, in RAGEFLOW's own folder, never over the user's VODKA.
+- RAGEFLOW deletes only what it created: managed runtimes inside `<home>\runtimes\`, checked by canonical path. A registered folder is never deleted, whatever the registry says.
 - No process injection, no reading another process's memory, no game keys, decryption or DRM work.
 - No network calls, except an optional, user-started update check.
 - **Legal context:** Take-Two has filed DMCA notices against many projects in this space (see RESEARCH.md §6). Both repositories stay private, ship no game code or assets, and the fork keeps VODKA's GPL-3.0-or-later terms with source available to anyone who receives a binary.
 
-### B.6 Implementation status (R1, 2026-12-20)
+### B.6 Implementation status (R1 and runtime manager, 2026-12-20)
 
-RAGEFLOW Core works today against **stock VODKA**. There is no fork telemetry yet, because VODKA-RAGEFLOW does not exist.
+RAGEFLOW Core works today against **upstream VODKA** builds. There is no fork telemetry yet, because VODKA-RAGEFLOW does not exist.
 
 | Module (`crates/rageflow-core/src`) | What it does | Data source |
 | --- | --- | --- |
-| `hwinfo` | CPU model, cores, L3; GPU name, IDs, dedicated VRAM, DXGI budget and use, driver (Windows and NVIDIA numbering); RAM; Windows version and build; HAGS; check against the target PC | CPUID, DXGI, `GetLogicalProcessorInformationEx`, `GlobalMemoryStatusEx`, registry |
-| `install` | Finds `vodka.exe`, its runtimes, `shader-replace`, launcher config, game folder, title exe, data and cache folders. Read-only | `RAGEFLOW_VODKA`, `HKCU\Software\VODKA`, `%LOCALAPPDATA%\VODKA`, `launcher-config.json` |
-| `profile` | Isolated data folder: copies `settings.ini`, `bindings.ini` and `saves`, applies overrides to the copy only | player's data folder (read) |
-| `runner` | Spawns `vodka.exe run <title> --execute --console <c>` with the launcher's runtime paths and the isolated `LARP_DATA_DIR`. Clears inherited `LARP_*`, forces frame generation off, reads output live, warms up, measures, closes VODKA | child process |
+| `hwinfo` | CPU model, cores, L3; GPUs folded to one entry per physical card (same LUID, or same PCI IDs, subsystem, revision and VRAM), software, remote and Microsoft Basic adapters kept apart, DXGI's high-performance choice as the primary GPU; dedicated VRAM, DXGI budget and use, driver; RAM; Windows version and build; HAGS; check against the target PC | CPUID, DXGI (`EnumAdapters1`, `EnumAdapterByGpuPreference`), `GetLogicalProcessorInformationEx`, `GlobalMemoryStatusEx`, registry |
+| `runtime` | Runtime manager (B.7): registry, inspection, manifests, add, install, update, rollback, verify, remove; checks before a run; VODKA's install lock | runtime folders (read), `<home>` (write) |
+| `install` | Optional, read-only discovery of an existing `vodka.exe` and of VODKA data folders (also those other launchers made), to register or import from | `RAGEFLOW_VODKA`, `HKCU\Software\VODKA`, `%LOCALAPPDATA%`, `launcher-config.json` (hint only) |
+| `profile` | Named profiles in `<home>\profiles`; per-run copy of `settings.ini`, `bindings.ini` and `saves`; overrides applied to the copy only | a VODKA data folder or a profile (read) |
+| `runner` | Checks, then spawns `vodka.exe run <title> --execute --console <c> [--stream-budget] [--card-budget] -- [-skipToIIS]` from the runtime folder with A.8's environment, the isolated `LARP_DATA_DIR` and `LARP_MNK_BINDINGS`, and RAGEFLOW's cache. Clears inherited `LARP_*`, forces frame generation off, reads output live, warms up, measures, closes VODKA | child process |
 | `ingest::vodka_log` | Frame, interval, hitch and memory lines; build version, frame-generation, `pipelines:`, memory-pressure and warning markers | VODKA log (stdout, stderr, `LARP_LOG_FILE`) |
 | `ingest::presentmon` | PresentMon 1.x and 2.x CSV: per-present times, generated-frame and dropped flags, dominant swap chain | PresentMon (user-installed) |
 | `sysmon` | CPU (total and process), RAM, process memory, GPU 3D % (process and total), VRAM (process and adapter), disk read rate and latency, process reads | PDH counters, process APIs |
-| `stats`, `report`, `compare` | Avg fps, p50/p95/p99/p99.9, 1% and 0.1% lows, hitches per minute at 50 and 100 ms; CPU-prep vs GPU-wait call; scoring gates; A/B comparison with spread and separation | the above |
-| `export` | `run.json`, `frames.csv`, `timeline.csv`, `intervals.csv`, `hitches.csv`, `system.csv`, `compare.json`, `compare.csv` | — |
+| `stats`, `report`, `compare` | Avg fps, p50/p95/p99/p99.9, 1% and 0.1% lows, hitches per minute at 50 and 100 ms; CPU-prep vs GPU-wait call; scoring gates; A/B comparison with spread and separation; the runtime each group used, and a note when a group mixes builds | the above |
+| `export` | `run.json` (with the runtime), `frames.csv`, `timeline.csv`, `intervals.csv`, `hitches.csv`, `system.csv`, `compare.json`, `compare.csv` | — |
 
-**Not done in R1:**
-- the GUI (R3);
-- the named-pipe IPC (it arrives with the GUI);
-- the fork telemetry ring (F1).
+**Not done yet:**
+- the GUI (R3) and its named-pipe IPC;
+- downloading runtimes or optional libraries (B.7, step 2);
+- `rageflow prepare-shaders` (B.7);
+- the fork itself and its telemetry ring (F0, F1).
+
+### B.7 Runtime manager
+
+RAGEFLOW keeps its own folder, `<home>` = `RAGEFLOW_HOME` or `%LOCALAPPDATA%\RAGEFLOW`:
+
+```
+<home>\runtimes.json            registry: one entry per runtime
+<home>\runtimes\<name>\          managed runtimes (copies RAGEFLOW made)
+<home>\runtimes\<name>.previous\ the build an update replaced, for rollback
+<home>\profiles\<name>\data\     named profiles: 7952987A\settings.ini, saves\, bindings.ini
+<home>\cache\<runtime>\          the shader cache RAGEFLOW gives each runtime
+```
+
+| Requirement | How it works | Status |
+| --- | --- | --- |
+| Select a VODKA executable | `rageflow runtime add <name> <folder or vodka.exe>` registers a folder RAGEFLOW only reads. Launchers and the game exe are refused by name. A scenario names it with `runtime = "<name>"`, or `--runtime` | done |
+| Detect its version | `vodka.exe --version` (run once, with no `LARP_*` variables and no window), plus the `VODKA-BUILD-ID` and `VODKA-CPU` markers read from the file's bytes without running it. VODKA-RAGEFLOW builds will add `VODKA-RAGEFLOW:<version>;`, which sets the flavor | done; the fork marker is planned |
+| Verify runtime files | SHA-256 manifest of `vodka.exe`, `D3D12\`, `shader-replace\`, the optional runtime folders and licences, recorded at add time. `rageflow runtime verify` lists missing, changed and added files. `run` refuses a runtime that changed | done |
+| Select a runtime profile | `rageflow profile import <name> --from <data folder>` copies settings, bindings and saves once; `profile = "<name>"` in a scenario. `rageflow profile candidates` lists data folders on the PC, including America's Launcher's, read-only | done |
+| Isolated configuration | every run copies the profile into its own folder; `LARP_DATA_DIR`, `LARP_MNK_BINDINGS` and `LARP_CACHE_DIR` point at RAGEFLOW's folders | done |
+| Runtime updates | `rageflow runtime update <name> <new build>` stages a copy, checks every hash, swaps it in and keeps the old one; `rollback` puts it back | done for local builds. Step 2: download a VODKA-RAGEFLOW release from its repo, check its published SHA-256 sums, then the same staged update |
+| Safe installation and removal | `install` copies only runtime files (never `data\`, `cache\`, logs or launchers) into a staging folder and renames it into place; a failed copy leaves nothing. `remove` forgets a registered runtime without touching it; it deletes a managed one only with `--delete-files` and only after checking the path is `<home>\runtimes\<name>` | done |
+| Original vs VODKA-RAGEFLOW comparisons | register both, run the same scenario with `label = "A"` / `runtime = "upstream"` and `label = "B"` / `runtime = "rageflow"`. `run.json` records the runtime; `compare` names the runtime of each group and notes a group that mixes builds | done |
+| Optional libraries (DLSS, FSR, XeSS, Streamline, SDL3, MFG) | step 2: fetch them with VODKA's own pinned list (`scripts/get-runtimes.ps1`) into a managed runtime, after the user's yes, since it downloads to their PC | not started |
+| Warm the cache | step 2: `rageflow prepare-shaders <scenario>` runs `vodka.exe prepare-shaders <game> --console <c> --pipelines` into the runtime's RAGEFLOW cache | not started |
+
+### B.8 Producing our own runtime (VODKA-RAGEFLOW)
+
+The user's own VODKA comes from America's Launcher, and RAGEFLOW will not depend on it. VODKA-RAGEFLOW is built from source by us:
+
+1. **Repository.** A private copy of `skuza-oss/vodka` at release `v0.8.1` (`da4549a`), not a GitHub fork (B.4). This needs the user's approval (F0).
+2. **First build changes nothing in the runtime.** Only the build: a `VODKA-RAGEFLOW:<version>;` marker next to the existing build-ID marker, and the `--version` text, so RAGEFLOW can tell the builds apart.
+3. **CI build on `windows-2025`.** Rust 1.98.1 from `rust-toolchain.toml`, MSVC and the Windows SDK's DXC from the runner, then `cargo build --release --locked -p larp --target x86_64-pc-windows-msvc` with VODKA's release flags and a `VODKA_BUILD_ID`. VODKA's own `scripts/check.ps1 -Scope Runtime` runs first.
+4. **Package.** `vodka.exe`, `shader-replace\`, `LICENSE`, `README.md`, `CHANGELOG.md`, `licenses\`, and `SHA256SUMS`. No `vodka-launcher.exe`. Upstream's `build-release.ps1` also builds the launcher, so either it gets a runtime-only switch in the fork, or the workflow stages these files itself after the same `shader-key` check.
+5. **`D3D12\D3D12Core.dll`.** Required. It is Microsoft's redistributable Agility SDK; the package either includes it with its licence, as fetched by `get-runtimes.ps1` with its pinned hash, or RAGEFLOW fetches it at install time. The other runtimes stay downloads from their publishers (B.7).
+6. **Release.** Uploaded as an artifact or a release of the private repo, with the exact source commit, as GPL-3.0-or-later requires.
+7. **Install on the PC.** `rageflow runtime install vodka-rageflow <extracted folder>` today; a download step later. Upstream VODKA stays registered beside it for A/B runs.
+
+No placeholder executable is made at any step: RAGEFLOW's tests use folders of plain bytes that are never started, and refuse folders without the required files.

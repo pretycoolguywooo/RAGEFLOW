@@ -30,24 +30,35 @@ This shows the CPU, GPU, dedicated VRAM, the GPU memory budget Windows gives a p
 
 If the budget line says it is under 10 GiB, close programs that use the GPU (browsers, overlays) before benchmarking. VODKA switches to its small-card rules below 10 GiB.
 
-## 3. Find VODKA
+## 3. Choose a runtime
+
+RAGEFLOW starts `vodka.exe` itself. It does not use or read America's Launcher or VODKA's own launcher, and it never changes their folders.
+
+Register a VODKA folder you extracted yourself (it must hold `vodka.exe`, `D3D12\D3D12Core.dll` and `shader-replace\`). RAGEFLOW only reads it:
 
 ```powershell
-.\rageflow.exe detect
+.\rageflow.exe runtime inspect "D:\VODKA-0.8.1"     # what is there, changes nothing
+.\rageflow.exe runtime add upstream "D:\VODKA-0.8.1"
+.\rageflow.exe runtime list
+.\rageflow.exe runtime verify upstream             # files still the same as when added?
 ```
 
-RAGEFLOW looks in these places, in order:
-1. `RAGEFLOW_VODKA`;
-2. the installer's registry entry;
-3. `%LOCALAPPDATA%\VODKA`.
+To keep a copy in RAGEFLOW's own folder instead, use `runtime install <name> <folder>`. Only such copies can be updated (`runtime update`, `runtime rollback`) or deleted (`runtime remove <name> --delete-files`). Removing a registered runtime only forgets it.
 
-If it can't find VODKA, pass the path: `.\rageflow.exe detect --vodka "D:\VODKA\vodka.exe"`.
+RAGEFLOW's own folder is `%LOCALAPPDATA%\RAGEFLOW` (or `RAGEFLOW_HOME`).
 
-The output shows the game folder, the title executable, your data folder and your shader cache, all read from VODKA's launcher settings.
+## 3b. Import your settings and saves
+
+```powershell
+.\rageflow.exe profile candidates                  # VODKA data folders on this PC, read-only
+.\rageflow.exe profile import main --from "<one of those folders>" --bindings "<game folder>\bindings.ini"
+```
+
+The profile is a copy. Runs copy it again into their own folder, so neither your data nor the profile changes during a run.
 
 ## 4. Before the first benchmark
 
-- **Warm the shader cache.** Play once normally, or run VODKA's own shader preparation. RAGEFLOW refuses to score a run while VODKA is still compiling pipelines.
+- **Warm the shader cache.** Each runtime gets RAGEFLOW's own shader cache, so the first runs of a new runtime compile shaders. RAGEFLOW refuses to score a run while VODKA is still compiling pipelines, so do one or two unscored runs first.
 - **Frame generation is turned off for benchmark runs.** Only native frames are measured. A run with frame generation on is never scored.
 - **PresentMon (recommended).** Exact per-frame times, and the 1% and 0.1% lows, need Intel's free PresentMon 2.x. Download it from Intel's GitHub releases and set `presentmon` in the scenario.
   - PresentMon needs either an administrator terminal, or your account in the *Performance Log Users* group.
@@ -63,6 +74,8 @@ notepad city.toml
 A scenario has:
 - a name;
 - a label: `A` for the baseline, `B` for one change;
+- `runtime = "upstream"` (a name from `runtime list`) and `game_exe` (the path to `game_scarlett_master.exe`);
+- `profile = "main"`;
 - the warm-up and measurement times;
 - the number of repeats;
 - optional `[env]` and `[settings]` changes.
@@ -80,13 +93,16 @@ The clock starts at VODKA's first frame line, which is printed in the menus too.
 ```
 
 Each repeat does this:
-1. Makes a new folder under `runs\<scenario>\`.
-2. Copies your `settings.ini`, `bindings.ini` and `saves` into it.
-3. Starts VODKA against that copy.
-4. Waits for the warm-up, then measures.
-5. Asks VODKA to close, and ends it if it doesn't close by itself.
+1. Checks the runtime: its files unchanged since you added it, `D3D12\D3D12Core.dll` and `shader-replace\` present, your CPU supported, the game present, space for the shader cache.
+2. Makes a new folder under `runs\<scenario>\`.
+3. Copies the profile's `settings.ini`, `bindings.ini` and `saves` into it.
+4. Starts `vodka.exe` from the runtime's folder against that copy, the way VODKA's launcher does for Play, with the intro skipped.
+5. Waits for the warm-up, then measures.
+6. Asks VODKA to close, and ends it if it doesn't close by itself.
 
-VODKA uses your normal shader cache, as when you play.
+VODKA uses RAGEFLOW's shader cache for that runtime, `%LOCALAPPDATA%\RAGEFLOW\cache\<runtime>`, never your own.
+
+To compare two runtimes, run the same scenario twice with `--runtime upstream --label A` and `--runtime vodka-rageflow --label B`, then `compare`. The comparison names the runtime of each group.
 
 **Testing one change:** run the baseline, then the change with another label:
 
