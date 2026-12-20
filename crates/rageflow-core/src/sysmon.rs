@@ -382,26 +382,26 @@ mod platform {
                     let pid_tag = self.pid.map(|p| format!("pid_{p}_"));
                     if let Some(engines) = Self::array(self.gpu_engine) {
                         let three_d = engines.iter().filter(|(n, _)| n.contains("engtype_3D"));
-                        let total: f64 = three_d.clone().map(|(_, v)| v).sum();
+                        // `+ 0.0` turns the -0.0 an empty f64 sum gives into 0.0.
+                        let total: f64 = three_d.clone().map(|(_, v)| v).sum::<f64>() + 0.0;
                         s.gpu_3d_total_pct = Some(total.min(100.0));
                         if let Some(tag) = &pid_tag {
-                            s.gpu_3d_process_pct = Some(
-                                three_d
-                                    .filter(|(n, _)| n.starts_with(tag.as_str()))
-                                    .map(|(_, v)| v)
-                                    .sum::<f64>()
-                                    .min(100.0),
-                            );
-                        }
-                    }
-                    if let (Some(tag), Some(mem)) = (&pid_tag, Self::array(self.gpu_process_mem)) {
-                        s.vram_process_mib = Some(
-                            mem.iter()
+                            let own: f64 = three_d
                                 .filter(|(n, _)| n.starts_with(tag.as_str()))
                                 .map(|(_, v)| v)
                                 .sum::<f64>()
-                                / MIB,
-                        );
+                                + 0.0;
+                            s.gpu_3d_process_pct = Some(own.min(100.0));
+                        }
+                    }
+                    if let (Some(tag), Some(mem)) = (&pid_tag, Self::array(self.gpu_process_mem)) {
+                        let own: f64 = mem
+                            .iter()
+                            .filter(|(n, _)| n.starts_with(tag.as_str()))
+                            .map(|(_, v)| v)
+                            .sum::<f64>()
+                            + 0.0;
+                        s.vram_process_mib = Some(own / MIB);
                     }
                     if let Some(mem) = Self::array(self.gpu_adapter_mem) {
                         s.vram_adapter_mib = mem.iter().map(|(_, v)| *v / MIB).reduce(f64::max);
