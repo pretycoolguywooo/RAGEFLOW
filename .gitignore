@@ -1,0 +1,18 @@
+# Build output
+/target/
+**/target/
+node_modules/
+dist/
+
+# Benchmark captures and local data never go in Git
+/runs/
+/captures/
+*.etl
+*.log
+*.dmp
+
+# Local settings
+.env
+*.local.md
+.vscode/
+.idea/
