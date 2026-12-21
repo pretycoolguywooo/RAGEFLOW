@@ -455,8 +455,76 @@ pub fn inspect(path: &Path) -> Result<Inspection> {
 /// variables and no console window. It prints and exits before starting
 /// anything (clap). Returns e.g. "0.8.1".
 pub fn probe_version(exe: &Path) -> Measured<String> {
+    match run_quick(exe, &["--version"]) {
+        Ok(out) => parse_version(&out).map_or_else(
+            || Measured::unavailable(format!("unexpected --version output: {:?}", out.trim())),
+            Measured::Value,
+        ),
+        Err(e) => Measured::unavailable(e),
+    }
+}
+
+/// What `vodka.exe rageflow-info` reports (VODKA-RAGEFLOW builds only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RageflowInfo {
+    pub schema: String,
+    pub fork_version: String,
+    pub runtime_version: String,
+    pub build_id: String,
+    pub upstream: String,
+    pub telemetry: RageflowTelemetryInfo,
+    #[serde(default)]
+    pub switches: Vec<RageflowSwitch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RageflowTelemetryInfo {
+    pub version: u32,
+    pub transport: String,
+    pub section: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RageflowSwitch {
+    pub name: String,
+    pub default: String,
+    pub description: String,
+    pub cache_impact: String,
+}
+
+impl RageflowInfo {
+    pub fn parse(out: &str) -> Result<RageflowInfo> {
+        let line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with('{'))
+            .context("no JSON in rageflow-info output")?;
+        let info: RageflowInfo = serde_json::from_str(line.trim()).context("reading rageflow-info")?;
+        if info.schema != "vodka-rageflow-info/1" {
+            bail!("unknown rageflow-info schema {:?}", info.schema);
+        }
+        Ok(info)
+    }
+
+    /// Whether RAGEFLOW can read this build's telemetry.
+    pub fn telemetry_supported(&self) -> bool {
+        self.telemetry.version == crate::telemetry::VERSION && self.telemetry.transport == "shared-memory"
+    }
+}
+
+/// `vodka.exe rageflow-info`, run like [`probe_version`]; stock VODKA has no such command.
+pub fn probe_rageflow_info(exe: &Path) -> Measured<RageflowInfo> {
+    match run_quick(exe, &["rageflow-info"]).and_then(|out| RageflowInfo::parse(&out).map_err(|e| format!("{e:#}"))) {
+        Ok(i) => Measured::Value(i),
+        Err(e) => Measured::unavailable(e),
+    }
+}
+
+/// Runs `vodka.exe` with `args` from its folder, with no `LARP_*` variables and no
+/// window, for at most 15 s; its stdout.
+fn run_quick(exe: &Path, args: &[&str]) -> std::result::Result<String, String> {
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--version")
+    cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -473,10 +541,9 @@ pub fn probe_version(exe: &Path) -> Measured<String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return Measured::unavailable(format!("could not start {}: {e}", exe.display())),
-    };
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", exe.display()))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         match child.try_wait() {
@@ -487,7 +554,7 @@ pub fn probe_version(exe: &Path) -> Measured<String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Measured::unavailable("vodka.exe --version did not finish in 15 s");
+                return Err(format!("vodka.exe {} did not finish in 15 s", args.join(" ")));
             }
         }
     }
@@ -495,10 +562,7 @@ pub fn probe_version(exe: &Path) -> Measured<String> {
     if let Some(mut s) = child.stdout.take() {
         let _ = s.read_to_string(&mut out);
     }
-    parse_version(&out).map_or_else(
-        || Measured::unavailable(format!("unexpected --version output: {:?}", out.trim())),
-        Measured::Value,
-    )
+    Ok(out)
 }
 
 /// "vodka 0.8.1" -> "0.8.1".
@@ -1056,6 +1120,17 @@ mod tests {
     use crate::testutil::Scratch;
 
     use crate::testutil::fake_runtime;
+
+    #[test]
+    fn rageflow_info_is_read_and_checked() {
+        let out = r#"{"schema":"vodka-rageflow-info/1","fork":"VODKA-RAGEFLOW","fork_version":"0.1.0","runtime_version":"0.8.1","build_id":"abc-1","upstream":"skuza-oss/vodka v0.8.1 da4549a","telemetry":{"version":1,"transport":"shared-memory","section":"Local\\VODKA-RAGEFLOW-<pid>","bytes":2097664,"frame_record_bytes":64,"frame_capacity":16384,"status_record_bytes":1024,"status_capacity":1024},"switches":[{"name":"LARP_RF_TELEMETRY","default":"0","description":"x","cache_impact":"none"}]}"#;
+        let i = RageflowInfo::parse(&format!("noise\n{out}\n")).unwrap();
+        assert_eq!((i.fork_version.as_str(), i.telemetry.version), ("0.1.0", 1));
+        assert!(i.telemetry_supported());
+        assert_eq!(i.switches[0].name, "LARP_RF_TELEMETRY");
+        assert!(RageflowInfo::parse("vodka 0.8.1").is_err());
+        assert!(RageflowInfo::parse(&out.replace("info/1", "info/9")).is_err());
+    }
 
     #[test]
     fn markers_are_read_from_bytes() {

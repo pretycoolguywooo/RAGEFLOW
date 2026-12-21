@@ -6,12 +6,14 @@
 //! - runs benchmark sessions on a background thread and forwards what the
 //!   Core's runner sees as events ([`bench`]);
 //! - samples machine-wide counters for the dashboard while no benchmark runs
-//!   ([`monitor`]).
+//!   ([`monitor`]);
+//! - follows VODKA-RAGEFLOW telemetry of a game it did not start ([`attach`]).
 //!
 //! The web UI (`ui/`) draws what these return. It computes no statistics.
 
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod attach;
 mod bench;
 mod commands;
 mod monitor;
@@ -26,6 +28,8 @@ fn main() {
         .setup(|app| {
             let state = AppState::new();
             monitor::start(app.handle().clone(), state.monitor.clone());
+            let bench = state.bench.clone();
+            attach::start(app.handle().clone(), state.attach.clone(), move || bench.is_running());
             app.manage(state);
             Ok(())
         })
@@ -59,6 +63,9 @@ fn main() {
             commands::apply_options,
             commands::option_backups,
             commands::restore_options,
+            commands::telemetry_state,
+            commands::run_telemetry,
+            commands::rageflow_info,
         ])
         .build(tauri::generate_context!());
     match app {
@@ -66,6 +73,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 let state = handle.state::<AppState>();
                 state.monitor.shutdown();
+                state.attach.shutdown();
                 state.bench.request_stop();
             }
         }),

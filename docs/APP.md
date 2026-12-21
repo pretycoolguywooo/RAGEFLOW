@@ -46,6 +46,15 @@ The app needs Microsoft Edge WebView2, which Windows 11 already has. The builds 
 - Every change backs up the profile first; *Backups → Restore* puts an earlier state back.
 - Every option applies the next time `vodka.exe` starts.
 
+**Memory** and **Streaming** (need a VODKA-RAGEFLOW runtime)
+- Both read the runtime's telemetry channel (VODKA-RAGEFLOW `rageflow/TELEMETRY.md`), which RAGEFLOW turns on for VODKA-RAGEFLOW runtimes only. Upstream VODKA has no channel, so there both pages say so and show nothing.
+- *Source*: **Live** follows the running `vodka.exe`, a benchmark's or one you started yourself; or pick a finished run to see the telemetry saved with it.
+- *Memory*: system RAM and the runtime's own memory, VRAM use against the DXGI budget, memory pressure, allocations by pool, cache hit rates (resource store, inflate cache, mip cache, pipelines and shader blobs), and evictions and refusals.
+- *Streaming*: requests by kind, disk throughput, read and queue latency, stalls (reads over 50 ms and frames waiting on mips), texture streaming, shaders and pipelines being made, and the latest one-second interval.
+- A figure the runtime cannot measure is shown as *unavailable*, never as zero. If the channel stops updating, the page says it is stale.
+- Each benchmark run saves `telemetry-frames.csv`, `telemetry-status.csv` and `telemetry.json` next to its other files.
+- The channel's cost: measured on GitHub's Windows runner without a game (TELEMETRY.md). Its cost in a real game on your PC is not measured yet; `docs/examples/telemetry-overhead-a.toml` and `-b.toml` are the A/B pair for that.
+
 ## Where the numbers come from
 
 All statistics are computed by RAGEFLOW Core (`stats.rs`, `report.rs`, `compare.rs`) and stored in each run's `run.json`. The app only draws them. Exact per-frame percentiles and 1%/0.1% lows need PresentMon; without it, runs use VODKA's 5-second summaries and those figures are shown as unavailable.

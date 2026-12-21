@@ -407,3 +407,69 @@ pub async fn restore_options(state: State<'_, AppState>, profile: String, backup
     bench_idle(&state)?;
     blocking(move || optimize::restore(&home, &profile, &backup).map_err(text)).await
 }
+
+/// Telemetry from a VODKA-RAGEFLOW game the app is following outside a benchmark.
+#[tauri::command]
+pub fn telemetry_state(state: State<'_, AppState>) -> crate::attach::AttachState {
+    state.attach.state()
+}
+
+/// A finished run's telemetry, one entry per status record (at most 1500, evenly thinned).
+#[derive(Serialize)]
+pub struct RunTelemetry {
+    pub available: bool,
+    pub note: Option<String>,
+    pub summary: Option<serde_json::Value>,
+    pub updates: Vec<rageflow_core::telemetry::Update>,
+}
+
+#[tauri::command]
+pub async fn run_telemetry(state: State<'_, AppState>, dir: PathBuf) -> Res<RunTelemetry> {
+    let home = state.home()?;
+    blocking(move || {
+        let d = run_dirs(&home, &[dir])?.remove(0);
+        let summary = std::fs::read(d.join(rageflow_core::telemetry::SUMMARY_JSON))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if !d.join(rageflow_core::telemetry::STATUS_CSV).is_file() {
+            return Ok(RunTelemetry {
+                available: false,
+                note: Some(if summary.is_some() {
+                    "telemetry was asked for, but the runtime opened no channel".into()
+                } else {
+                    "this run has no VODKA-RAGEFLOW telemetry (stock VODKA, or telemetry was off)".into()
+                }),
+                summary,
+                updates: Vec::new(),
+            });
+        }
+        let mut updates = rageflow_core::telemetry::run_views(&d).map_err(text)?;
+        if updates.len() > 1500 {
+            let step = updates.len().div_ceil(1500);
+            updates = updates.into_iter().step_by(step).collect();
+        }
+        Ok(RunTelemetry {
+            available: true,
+            note: None,
+            summary,
+            updates,
+        })
+    })
+    .await
+}
+
+/// `vodka.exe rageflow-info` for a registered runtime.
+#[tauri::command]
+pub async fn rageflow_info(state: State<'_, AppState>, name: String) -> Res<Measured<runtime::RageflowInfo>> {
+    let home = state.home()?;
+    blocking(move || {
+        let reg = Registry::load(&home).map_err(text)?;
+        let entry = reg
+            .runtimes
+            .iter()
+            .find(|r| r.name == name)
+            .ok_or_else(|| format!("no runtime named {name}"))?;
+        Ok(runtime::probe_rageflow_info(&entry.exe()))
+    })
+    .await
+}

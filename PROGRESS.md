@@ -1,8 +1,10 @@
 # RAGEFLOW Progress
 
-**Last updated:** 2026-12-20 20:45 UTC
+**Last updated:** 2026-12-21 UTC
 
 ## Current phase
+
+**F1 (2026-12-21): runtime telemetry from VODKA-RAGEFLOW.** RAGEFLOW reads the fork's telemetry channel (ARCHITECTURE.md B.6.2), saves it with each run, and shows it on the new Memory and Streaming pages. Tested in the cloud and on GitHub's Windows runner; not yet with a game or on the RTX 3060 PC.
 
 R3: RAGEFLOW GUI v1, built over R1 (Measurement Foundation) and R1.1 (runtime manager and direct launch). All three are implemented. Hardware detection has run on the user's RTX 3060 PC; a game run and the app have not.
 
@@ -80,6 +82,13 @@ R3: RAGEFLOW GUI v1, built over R1 (Measurement Foundation) and R1.1 (runtime ma
 - **Optimization:** per profile, 52 options from the Phase 1 research with what each does, status (supported, experimental, reported problem, not settable), shader-cache impact and restart note; changes are reviewed before applying; experimental ones need a tick every time; backup before every change and restore; profile import.
 - **Core additions used by the app (CLI unchanged except `runtime use`):** `runner::run_once_observed` (live observer and stop), `Plan::hide_console`, the active runtime (`rageflow runtime use`), `session::prepare` (shared by CLI and app), `optimize`, `store`, `compare::compare_by_runtime`, `sysmon::monitor`.
 
+**F1 (RAGEFLOW side):**
+- `telemetry.rs`: reader for format v1 with header checks, torn-read and lost-record handling, health (running, stale, closed), Memory and Streaming views, CSV and JSON output, and a `Collector` for runs.
+- Runner: `LARP_RF_TELEMETRY` set per run (on for VODKA-RAGEFLOW unless the scenario says `telemetry = false`), `telemetry_frame_every`, collector started after `vodka.exe` and stopped with the sampler, warnings when the channel never appeared or records were lost.
+- `runtime::probe_rageflow_info` reads `vodka.exe rageflow-info`.
+- App: Memory and Streaming pages (live or a finished run), live follow of a `vodka.exe` started outside RAGEFLOW, benchmark events carry telemetry.
+- Examples: `docs/examples/telemetry-overhead-a.toml` / `-b.toml` for the in-game overhead A/B.
+
 ## Current task
 
 R3 is built and pushed. Waiting on the user for:
@@ -101,6 +110,8 @@ R3 is built and pushed. Waiting on the user for:
 - README.md, ARCHITECTURE.md (B.6), OPTIMIZATION_ROADMAP.md, PROGRESS.md
 
 ## Tests executed
+
+- **F1, Linux** (cloud container): `cargo test -p rageflow-core` 92 + 6 passed, including 13 telemetry tests (the shared byte fixture parsed, ring wrap and lost-record counts, torn records skipped, bad headers refused, stale and closed health, views, CSV round trip, reader cost) and the per-runtime telemetry switch. Clippy `-D warnings` clean for Linux and `x86_64-pc-windows-gnu` (core and app). Windows CI results for F1 are in the task thread.
 
 - **R3, Linux** (cloud container): `cargo test` (90 passed: 77 core, 6 CLI, 6 fixtures, 1 app), `cargo clippy --all-targets -D warnings` clean for Linux and for `x86_64-pc-windows-gnu`, `cargo fmt --check` clean, `tauri build --no-bundle` succeeds. New tests: live observer and stop (a stopped run is saved, not scored), active runtime, plan resolution with profile variables, the option catalog's consistency, apply/backup/restore with refusals for unknown, blocked and unconfirmed experimental options, saved scenarios, graph series from run CSVs (spikes survive thinning), run folders outside RAGEFLOW's refused, comparison by runtime, and the event names the window reads.
 - **R3, the app itself** (Linux test window under Xvfb, with a shell script standing in for `vodka.exe` and logs from the test fixtures): every page opened; a runtime was registered and another copied; a scenario was edited; a session ran two repeats with the live phases, FPS and frame-time graphs, and the dashboard showed the live run; a missing title executable was reported as an error; runs were listed and opened with their graphs; A vs B was compared; `taa = 0` was applied to a profile with a backup. Windows-only counters showed as unavailable, as expected on Linux.
@@ -138,7 +149,8 @@ See `git log origin/development`. Hashes are reported in the task thread after e
 - **GPU listed three times:** folded now, cause not confirmed (see above).
 - **The app on real hardware:** not yet started on the RTX 3060 PC. WebView2 drawing, the Windows counters in the window, and `vodka.exe` started without a console window (`CREATE_NO_WINDOW`) are untested against a real runtime.
 - **Live FPS** in the app comes from VODKA's once-a-second frame line. Per-frame times (PresentMon) are only read after a run, so the live graph is 1 s averages.
-- **Memory and Streaming pages** (roadmap R3) are not built; they need the F1 telemetry ring.
+- **Memory and Streaming pages** are built (F1) but have only been fed by test sections and by `vodka.exe` on a runner without a game. What they show during real play is unchecked.
+- **Telemetry overhead in a game** is not measured; only the channel's own cost on GitHub's runner is (VODKA-RAGEFLOW TELEMETRY.md). Use the A/B examples on the PC.
 - **Option descriptions** come from Phase 1 research of VODKA v0.8.1. For several switches the research found only the name and that it is off by default, and the app says no more than that. Values for title settings other than `taa = 0` are not documented and are entered as VODKA writes them.
 - **Unsigned builds:** SmartScreen may warn on first start.
 

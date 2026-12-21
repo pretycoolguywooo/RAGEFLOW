@@ -161,6 +161,7 @@ pub fn run_env(
     data_dir: &Path,
     bindings: &Path,
     log_file: &Path,
+    telemetry: bool,
 ) -> BTreeMap<String, String> {
     let mut env = base.clone();
     env.insert("LARP_LOG".into(), "info".into());
@@ -172,6 +173,11 @@ pub fn run_env(
     }
     if let Some(script) = &scenario.input_script {
         env.insert("LARP_INPUT_SCRIPT".into(), script.display().to_string());
+    }
+    // VODKA-RAGEFLOW's channel (stock VODKA ignores these variables).
+    env.insert("LARP_RF_TELEMETRY".into(), if telemetry { "1" } else { "0" }.into());
+    if telemetry && let Some(n) = scenario.telemetry_frame_every {
+        env.insert("LARP_RF_TELEMETRY_FRAME_EVERY".into(), n.clamp(1, 1000).to_string());
     }
     for (k, v) in &scenario.env {
         env.insert(k.clone(), v.clone());
@@ -247,6 +253,18 @@ pub fn plan(
         hide_console: false,
         scenario,
     })
+}
+
+impl Plan {
+    /// Whether this run asks the runtime for its telemetry channel: the scenario's
+    /// `telemetry` if set, otherwise on for a VODKA-RAGEFLOW runtime only.
+    pub fn telemetry_wanted(&self) -> bool {
+        self.scenario.telemetry.unwrap_or_else(|| {
+            self.runtime
+                .as_ref()
+                .is_some_and(|r| r.flavor == crate::runtime::Flavor::VodkaRageflow)
+        })
+    }
 }
 
 /// Run the plan's checks; an error names every fatal one.
@@ -518,6 +536,8 @@ pub trait Observer {
     /// A line of plain progress text.
     fn progress(&mut self, _message: &str) {}
     fn status(&mut self, _status: &Status) {}
+    /// A VODKA-RAGEFLOW telemetry update, one per status record (about once a second).
+    fn telemetry(&mut self, _update: &crate::telemetry::Update) {}
     /// VODKA's once-a-second frame line, as parsed (times are seconds since start).
     fn frame(&mut self, _frame: &FrameLine) {}
     /// A system counter sample, as taken (about once a second).
@@ -574,7 +594,8 @@ pub fn run_once_observed(
         warnings.push("no source data folder: the run started from VODKA's default settings and no save".into());
     }
     let log_file = dir.join("vodka.log");
-    let env = run_env(&plan.env, sc, &prof.data_dir, &prof.bindings_file, &log_file);
+    let telemetry = plan.telemetry_wanted();
+    let env = run_env(&plan.env, sc, &prof.data_dir, &prof.bindings_file, &log_file, telemetry);
 
     let mut cmd = Command::new(&plan.program);
     no_window(&mut cmd, plan.hide_console);
@@ -609,6 +630,8 @@ pub fn run_once_observed(
     spawn_reader(child.stderr.take().unwrap(), tx, t0, true);
     let (live_tx, live_rx) = mpsc::channel();
     let sampler = Sampler::start_live(Some(pid), t0, plan.sample_every, Some(live_tx));
+    let (tele_tx, tele_rx) = mpsc::channel();
+    let collector = telemetry.then(|| crate::telemetry::Collector::start(pid, dir.clone(), t0, Some(tele_tx)));
     let pm_path = dir.join("presentmon.csv");
     let mut pm = match &sc.presentmon {
         Some(p) => match spawn_presentmon(p, pid, &pm_path, &sc.presentmon_args, plan.hide_console) {
@@ -665,6 +688,9 @@ pub fn run_once_observed(
         }
         while let Ok(sample) = live_rx.try_recv() {
             obs.system(&sample);
+        }
+        while let Ok(update) = tele_rx.try_recv() {
+            obs.telemetry(&update);
         }
         let now = t0.elapsed().as_secs_f64();
         if now - last_status >= 0.5 {
@@ -732,6 +758,23 @@ pub fn run_once_observed(
         log.push_line_at(&l, t);
     }
     let system = sampler.stop();
+    if let Some(c) = collector {
+        let t = c.finish();
+        while let Ok(update) = tele_rx.try_recv() {
+            obs.telemetry(&update);
+        }
+        if !t.attached {
+            warnings.push(format!(
+                "telemetry was asked for but no VODKA-RAGEFLOW channel appeared ({}); this runtime may be stock VODKA",
+                t.error.as_deref().unwrap_or("unknown reason")
+            ));
+        } else if t.lost_frames > 0 || t.lost_statuses > 0 {
+            warnings.push(format!(
+                "telemetry lost {} frame and {} status records (the reader fell behind)",
+                t.lost_frames, t.lost_statuses
+            ));
+        }
+    }
     let capture = if let Some(mut p) = pm.take() {
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until && matches!(p.try_wait(), Ok(None)) {
@@ -881,6 +924,57 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_is_on_for_vodka_rageflow_runtimes_only_unless_set() {
+        use crate::runtime::{Flavor, Ownership, RuntimeRef};
+        let root = std::env::temp_dir();
+        let mut p = fake_plan(&root, "ok", 0.0, 0.0);
+        assert!(!p.telemetry_wanted(), "no runtime: off");
+        let rt = |flavor| RuntimeRef {
+            name: "x".into(),
+            flavor,
+            version: None,
+            build_id: None,
+            ownership: Ownership::Registered,
+        };
+        p.runtime = Some(rt(Flavor::Upstream));
+        assert!(!p.telemetry_wanted());
+        p.runtime = Some(rt(Flavor::VodkaRageflow));
+        assert!(p.telemetry_wanted());
+        p.scenario.telemetry = Some(false);
+        assert!(!p.telemetry_wanted(), "the scenario's off wins");
+        p.runtime = Some(rt(Flavor::Upstream));
+        p.scenario.telemetry = Some(true);
+        assert!(p.telemetry_wanted());
+        let mut sc = Scenario::parse("name = 'x'\ntelemetry_frame_every = 5000").unwrap();
+        let on = run_env(
+            &BTreeMap::new(),
+            &sc,
+            Path::new("d"),
+            Path::new("b"),
+            Path::new("l"),
+            true,
+        );
+        assert_eq!(
+            (
+                on["LARP_RF_TELEMETRY"].as_str(),
+                on["LARP_RF_TELEMETRY_FRAME_EVERY"].as_str()
+            ),
+            ("1", "1000")
+        );
+        sc.telemetry_frame_every = None;
+        let off = run_env(
+            &BTreeMap::new(),
+            &sc,
+            Path::new("d"),
+            Path::new("b"),
+            Path::new("l"),
+            false,
+        );
+        assert_eq!(off["LARP_RF_TELEMETRY"], "0");
+        assert!(!off.contains_key("LARP_RF_TELEMETRY_FRAME_EVERY"));
+    }
+
+    #[test]
     fn env_is_isolated_and_native_by_default() {
         let sc = Scenario::parse("name = 'x'\n[env]\nLARP_RT_SCOPED_BARRIERS = '1'").unwrap();
         let base = BTreeMap::from([("LARP_CACHE_DIR".to_owned(), "C:/cache".to_owned())]);
@@ -890,6 +984,7 @@ mod tests {
             Path::new("D:/run/data"),
             Path::new("D:/run/data/bindings.ini"),
             Path::new("D:/run/vodka.log"),
+            false,
         );
         assert_eq!(env["LARP_DATA_DIR"], "D:/run/data");
         assert_eq!(env["LARP_MNK_BINDINGS"], "D:/run/data/bindings.ini");

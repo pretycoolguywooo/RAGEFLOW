@@ -313,3 +313,4 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .btn.primary:disabled { background: var(--surface-3); color: var(--faint); box-shadow: none; border-color: var(--border); filter: none; }
 label.check.field { flex-direction: row; align-items: center; align-self: end; height: 34px; }
 td .faint, td .muted { overflow-wrap: anywhere; }
+.notice.top { margin-bottom: 14px; }

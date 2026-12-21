@@ -20,6 +20,7 @@ pub mod session;
 pub mod stats;
 pub mod store;
 pub mod sysmon;
+pub mod telemetry;
 pub mod time;
 
 #[cfg(test)]

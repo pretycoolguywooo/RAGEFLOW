@@ -1,5 +1,6 @@
 //! What the app keeps between commands.
 
+use crate::attach::Attach;
 use crate::bench::Bench;
 use crate::monitor::Monitor;
 use rageflow_core::hwinfo::HardwareInfo;
@@ -12,6 +13,7 @@ pub struct AppState {
     pub hardware: Mutex<Option<HardwareInfo>>,
     pub monitor: Arc<Monitor>,
     pub bench: Arc<Bench>,
+    pub attach: Arc<Attach>,
 }
 
 impl AppState {
@@ -21,6 +23,7 @@ impl AppState {
             home: Home::from_system().map_err(|e| format!("{e:#}")),
             hardware: Mutex::new(None),
             bench: Arc::new(Bench::new(monitor.clone())),
+            attach: Arc::new(Attach::default()),
             monitor,
         }
     }

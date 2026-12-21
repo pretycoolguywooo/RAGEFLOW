@@ -86,6 +86,14 @@ pub struct Scenario {
     /// Off by default: runs are native. When true, the run is labelled and never scored.
     #[serde(default)]
     pub allow_frame_generation: bool,
+    /// VODKA-RAGEFLOW telemetry (`LARP_RF_TELEMETRY`). Unset: on for VODKA-RAGEFLOW
+    /// runtimes, off for stock VODKA, which has no channel. `false` on a VODKA-RAGEFLOW
+    /// runtime gives the telemetry-off half of an overhead A/B.
+    #[serde(default)]
+    pub telemetry: Option<bool>,
+    /// Write one telemetry frame record every N presents (`LARP_RF_TELEMETRY_FRAME_EVERY`).
+    #[serde(default)]
+    pub telemetry_frame_every: Option<u32>,
     /// Extra environment for vodka.exe (e.g. `LARP_RT_SCOPED_BARRIERS = "1"`).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -293,6 +301,11 @@ mod tests {
     fn shipped_example_parses() {
         let s = Scenario::parse(include_str!("../../../docs/examples/city-idle.toml")).unwrap();
         assert_eq!(s.warmup_s, 120.0);
+        let a = Scenario::parse(include_str!("../../../docs/examples/telemetry-overhead-a.toml")).unwrap();
+        let b = Scenario::parse(include_str!("../../../docs/examples/telemetry-overhead-b.toml")).unwrap();
+        assert_eq!((a.telemetry, b.telemetry), (Some(false), Some(true)));
+        assert_eq!((a.label.as_str(), b.label.as_str()), ("A", "B"));
+        assert_eq!(b.telemetry_frame_every, Some(1));
     }
 
     #[test]

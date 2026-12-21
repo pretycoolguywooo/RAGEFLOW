@@ -234,7 +234,7 @@ The project is two separate repositories with one contract between them.
 
 ### B.3 The interface contract (RAGEFLOW ↔ VODKA-RAGEFLOW)
 
-This section is a proposal. Nothing here is implemented in the fork yet.
+Written as a proposal before F1. What F1 actually built is in B.6.2; where the two differ, B.6.2 holds.
 
 **1. Capability report.** `vodka.exe rageflow-info` prints one JSON object and exits:
 - `fork_version`, `upstream_base` (VODKA tag and commit)
@@ -293,7 +293,7 @@ These hold for both repositories:
 
 ### B.6 Implementation status (R1 and runtime manager, 2026-12-20)
 
-RAGEFLOW Core works today against **upstream VODKA** builds. There is no fork telemetry yet, because VODKA-RAGEFLOW does not exist.
+RAGEFLOW Core works against **upstream VODKA** builds, and since F1 also reads VODKA-RAGEFLOW's telemetry channel (B.6.2).
 
 | Module (`crates/rageflow-core/src`) | What it does | Data source |
 | --- | --- | --- |
@@ -313,11 +313,23 @@ RAGEFLOW Core works today against **upstream VODKA** builds. There is no fork te
 - `rageflow prepare-shaders` (B.7);
 - the fork itself and its telemetry ring (F0, F1).
 
+### B.6.2 Fork telemetry (F1, 2026-12-21)
+
+Format and fields: VODKA-RAGEFLOW `rageflow/TELEMETRY.md` (format v1). RAGEFLOW's reader is `crates/rageflow-core/src/telemetry.rs`, written against that document and a shared byte fixture (`tests/fixtures/telemetry-v1.txt`), not against the fork's code.
+
+- **Shared memory, not a named pipe.** The fork writes a named section `Local\VODKA-RAGEFLOW-<pid>` (2,097,664 bytes): a 512-byte header, a ring of 16,384 frame records (64 B) and a ring of 1,024 status records (1 KiB, one per sampling period, default 1 s). A pipe would need a reader to be attached and would block or drop on the frame path; a section costs the writer a few stores and no system call, and works with no reader at all.
+- **Torn reads** are handled with a sequence word per record (odd while written). Lost records are counted from the header's write counters when the reader falls behind a ring.
+- **Health:** the reader checks magic, version, sizes and offsets before trusting a section; a stale heartbeat (over three periods, at least 3 s) marks the channel stale; state 2 means the runtime closed it; a new pid is a new section, so a restart is a new channel.
+- **Unavailable** values are stored as `u64::MAX` and stay unavailable all the way to the UI.
+- **Switches** (set on the child only): `LARP_RF_TELEMETRY` (RAGEFLOW sets 1 for VODKA-RAGEFLOW runtimes, 0 otherwise; a scenario's `telemetry` overrides it), `LARP_RF_TELEMETRY_FRAME_EVERY` (1 to 1000), `LARP_RF_TELEMETRY_PERIOD_MS` (100 to 10,000). They are runtime-only, so they do not re-key the warm pipeline manifest.
+- **Collector:** `telemetry::Collector` opens the section after `vodka.exe` starts, polls every 250 ms, writes the run's telemetry CSVs and `telemetry.json`, and sends updates to the app's Memory and Streaming pages. Outside benchmarks the app follows the first `vodka.exe` that has a section.
+- **Capability check:** `vodka.exe rageflow-info` (JSON) tells RAGEFLOW the fork version, the telemetry format version and the switches; The app shows it per runtime. Runs turn telemetry on from the runtime's VODKA-RAGEFLOW marker, and the reader refuses any section whose header is not format 1, so a mismatched build gives a warning, not wrong numbers.
+
 ### B.6.1 RAGEFLOW GUI (R3, 2026-12-20)
 
 The desktop app is `crates/rageflow-gui` (Tauri 2.13, binary `rageflow-app.exe`, shipped as `RAGEFLOW-App.exe` and an NSIS installer). How it sits over the Core:
 
-- **No IPC process boundary.** B.2 sketched JSON over a named pipe. The app links RAGEFLOW Core directly and exposes it through Tauri commands (`src/commands.rs`), because the Core is a library and there is no separate RAGEFLOW service to talk to. A named pipe is still the plan for the fork's telemetry ring (B.3), which is a different thing.
+- **No IPC process boundary.** B.2 sketched JSON over a named pipe. The app links RAGEFLOW Core directly and exposes it through Tauri commands (`src/commands.rs`), because the Core is a library and there is no separate RAGEFLOW service to talk to. The fork's telemetry channel (B.6.2) is a different thing: shared memory, read-only.
 - **The Core stays the source of truth.** Commands return the Core's own types. The web UI (`ui/`, plain ES modules with no npm packages) computes no statistics: run figures come from `run.json`, comparisons from `compare::compare` / `compare_by_runtime`, graph points from the run's CSVs through `store::read_series`.
 - **Benchmarks** run on a background thread through `session::prepare` (the same resolution the CLI uses) and `runner::run_once_observed`. Its `Observer` forwards the phase, VODKA's frame lines and system samples as they arrive, as `bench` events; a stop request closes `vodka.exe` and the run is saved but never scored.
 - **Dashboard counters** come from `sysmon::monitor`, the same Windows counters runs use. It pauses while a benchmark runs, so the app adds no sampling of its own to a measured run.

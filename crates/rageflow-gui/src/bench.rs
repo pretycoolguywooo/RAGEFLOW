@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter};
 const KEEP_FRAMES: usize = 900;
 const KEEP_SAMPLES: usize = 900;
 const KEEP_LOG: usize = 300;
+const KEEP_TELEMETRY: usize = 900;
 
 /// A finished run, as the session list shows it. Figures are the Core's.
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +47,8 @@ pub struct Snapshot {
     pub status: Option<Status>,
     pub frames: VecDeque<FrameLine>,
     pub samples: VecDeque<SystemSample>,
+    /// VODKA-RAGEFLOW telemetry updates of the current run (none for stock VODKA).
+    pub telemetry: VecDeque<rageflow_core::telemetry::Update>,
     pub log: VecDeque<String>,
     pub notes: Vec<String>,
     pub completed: Vec<RunBrief>,
@@ -56,14 +59,36 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Event {
-    Started { scenario: String, repeats: u32 },
-    Repeat { repeat: u32, repeats: u32 },
-    Status { status: Status },
-    Frame { frame: FrameLine },
-    System { sample: SystemSample },
-    Log { line: String },
-    RunDone { run: RunBrief },
-    Finished { error: Option<String>, stopped: bool },
+    Started {
+        scenario: String,
+        repeats: u32,
+    },
+    Repeat {
+        repeat: u32,
+        repeats: u32,
+    },
+    Status {
+        status: Status,
+    },
+    Frame {
+        frame: FrameLine,
+    },
+    System {
+        sample: SystemSample,
+    },
+    Telemetry {
+        update: Box<rageflow_core::telemetry::Update>,
+    },
+    Log {
+        line: String,
+    },
+    RunDone {
+        run: RunBrief,
+    },
+    Finished {
+        error: Option<String>,
+        stopped: bool,
+    },
 }
 
 pub struct Bench {
@@ -79,6 +104,10 @@ impl Bench {
             snap: Arc::new(Mutex::new(Snapshot::default())),
             monitor,
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.snap.lock().map(|s| s.running).unwrap_or(false)
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -210,6 +239,17 @@ impl Observer for Forward {
         });
         self.emit(Event::System { sample: sample.clone() });
     }
+    fn telemetry(&mut self, update: &rageflow_core::telemetry::Update) {
+        self.with(|s| {
+            if s.telemetry.len() == KEEP_TELEMETRY {
+                s.telemetry.pop_front();
+            }
+            s.telemetry.push_back(update.clone());
+        });
+        self.emit(Event::Telemetry {
+            update: Box::new(update.clone()),
+        });
+    }
 }
 
 fn session_thread(
@@ -246,6 +286,7 @@ fn session_thread(
             s.repeat = r;
             s.frames.clear();
             s.samples.clear();
+            s.telemetry.clear();
         });
         fw.emit(Event::Repeat {
             repeat: r,

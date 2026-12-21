@@ -5,12 +5,16 @@ import dashboard from "./pages/dashboard.js";
 import runtimes from "./pages/runtimes.js";
 import benchmark from "./pages/benchmark.js";
 import optimize from "./pages/optimize.js";
+import memory from "./pages/memory.js";
+import streaming from "./pages/streaming.js";
 
-const PAGES = { dashboard, runtimes, benchmark, optimize };
+const PAGES = { dashboard, runtimes, benchmark, memory, streaming, optimize };
 const NAV = [
   ["dashboard", "Dashboard", "dashboard"],
   ["runtimes", "Runtimes", "runtime"],
   ["benchmark", "Benchmark", "bench"],
+  ["memory", "Memory", "layers"],
+  ["streaming", "Streaming", "download"],
   ["optimize", "Optimization", "tune"],
 ];
 
@@ -20,7 +24,7 @@ const subs = new Map();
 export const S = {
   info: null,
   registry: null,
-  bench: { running: false, frames: [], samples: [], log: [], completed: [], notes: [] },
+  bench: { running: false, frames: [], samples: [], telemetry: [], log: [], completed: [], notes: [] },
   monitor: [],
 };
 
@@ -60,10 +64,11 @@ function onBench(e) {
   const b = S.bench;
   switch (e.kind) {
     case "started": b.running = true; b.repeats = e.repeats; break;
-    case "repeat": b.repeat = e.repeat; b.repeats = e.repeats; b.frames = []; b.samples = []; b.status = null; break;
+    case "repeat": b.repeat = e.repeat; b.repeats = e.repeats; b.frames = []; b.samples = []; b.telemetry = []; b.status = null; break;
     case "status": b.status = e.status; break;
     case "frame": push(b.frames, e.frame); break;
     case "system": push(b.samples, e.sample); break;
+    case "telemetry": push(b.telemetry || (b.telemetry = []), e.update); break;
     case "log": push(b.log, e.line); break;
     case "run-done": b.completed.push(e.run); break;
     case "finished":
@@ -79,7 +84,7 @@ function onBench(e) {
 export async function syncBench() {
   try {
     const s = await invoke("benchmark_state");
-    S.bench = { ...s, frames: [...s.frames], samples: [...s.samples], log: [...s.log], completed: [...s.completed] };
+    S.bench = { ...s, frames: [...s.frames], samples: [...s.samples], telemetry: [...(s.telemetry || [])], log: [...s.log], completed: [...s.completed] };
     emit("bench", { kind: "sync" });
     renderStatus();
   } catch (e) { /* the shell still works without it */ }
@@ -150,6 +155,7 @@ async function start() {
   window.addEventListener("hashchange", () => go(location.hash.slice(1)));
   listen("bench", onBench);
   listen("monitor-sample", (s) => { push(S.monitor, s.sample); emit("monitor", s.sample); });
+  listen("telemetry", (u) => emit("telemetry", u));
   try {
     S.info = await invoke("app_info");
     clear(versionBox, `RAGEFLOW ${S.info.version}`, S.info.windows ? null : badge("not Windows", "warn"));

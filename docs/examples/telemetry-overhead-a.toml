@@ -1,0 +1,17 @@
+# Telemetry overhead A/B, part A: VODKA-RAGEFLOW with its telemetry channel off.
+# Run this and telemetry-overhead-b.toml on the same route, same profile, same runtime,
+# then compare by label (A vs B). The difference is what the channel costs in-game.
+name = "telemetry-overhead-a"
+label = "A"
+console = "series-s"
+# runtime = "vodka-rageflow"
+# game_exe = 'D:\Games\Title\game_scarlett_master.exe'
+# profile = "main"
+warmup_s = 120
+measure_s = 120
+repeats = 5
+telemetry = false
+
+[env]
+
+[settings]
